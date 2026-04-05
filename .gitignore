@@ -1,0 +1,12 @@
+build/
+*.obj
+*.exe
+*.pdb
+*.ilk
+*.idb
+*.log
+*.tlog
+*.vcxproj.user
+*.opendb
+*.cache
+grok_report (1).pdf

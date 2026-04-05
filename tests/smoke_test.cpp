@@ -1,0 +1,2119 @@
+#include "vsat/core/demodulator.h"
+#include "vsat/core/frame_parser.h"
+#include "vsat/core/frame_synchronizer.h"
+#include "vsat/core/iq_file_io.h"
+#include "vsat/core/pipeline.h"
+#include "vsat/core/protocol_parser.h"
+#include "vsat/core/result_sorter.h"
+#include "vsat/core/scan_tracker.h"
+#include "vsat/core/signal_catalog.h"
+#include "vsat/core/synthetic_signal.h"
+
+#include <algorithm>
+#include <cmath>
+#include <filesystem>
+#include <fstream>
+#include <cstdint>
+#include <iostream>
+#include <string>
+
+namespace {
+
+std::vector<std::complex<float>> direct_test_symbols(vsat::ModulationType type) {
+    using Complex = std::complex<float>;
+    switch (type) {
+    case vsat::ModulationType::BPSK:
+        return {Complex(-1.0f, 0.0f), Complex(1.0f, 0.0f)};
+    case vsat::ModulationType::QPSK:
+        return {
+            Complex(-1.0f, -1.0f) / std::sqrt(2.0f),
+            Complex(-1.0f, 1.0f) / std::sqrt(2.0f),
+            Complex(1.0f, -1.0f) / std::sqrt(2.0f),
+            Complex(1.0f, 1.0f) / std::sqrt(2.0f),
+        };
+    case vsat::ModulationType::PSK8: {
+        std::vector<Complex> symbols;
+        for (int index = 0; index < 8; ++index) {
+            const float angle = static_cast<float>(2.0 * 3.14159265358979323846 * index / 8.0);
+            symbols.emplace_back(std::cos(angle), std::sin(angle));
+        }
+        return symbols;
+    }
+    case vsat::ModulationType::QAM16: {
+        std::vector<Complex> symbols = {
+            {-3.0f, -3.0f}, {-3.0f, -1.0f}, {-3.0f, 1.0f}, {-3.0f, 3.0f},
+            {-1.0f, -3.0f}, {-1.0f, -1.0f}, {-1.0f, 1.0f}, {-1.0f, 3.0f},
+            {1.0f, -3.0f},  {1.0f, -1.0f},  {1.0f, 1.0f},  {1.0f, 3.0f},
+            {3.0f, -3.0f},  {3.0f, -1.0f},  {3.0f, 1.0f},  {3.0f, 3.0f},
+        };
+        const float scale = std::sqrt(10.0f);
+        for (auto& symbol : symbols) {
+            symbol /= scale;
+        }
+        return symbols;
+    }
+    default:
+        return {};
+    }
+}
+
+std::vector<int> expected_direct_bits(vsat::ModulationType type) {
+    switch (type) {
+    case vsat::ModulationType::BPSK:
+        return {0, 1};
+    case vsat::ModulationType::QPSK:
+        return {0,0, 0,1, 1,0, 1,1};
+    case vsat::ModulationType::PSK8:
+        return {
+            0,0,0, 0,0,1, 0,1,1, 0,1,0,
+            1,1,0, 1,1,1, 1,0,1, 1,0,0
+        };
+    case vsat::ModulationType::QAM16:
+        return {
+            0,0,0,0, 0,0,0,1, 0,0,1,1, 0,0,1,0,
+            0,1,0,0, 0,1,0,1, 0,1,1,1, 0,1,1,0,
+            1,1,0,0, 1,1,0,1, 1,1,1,1, 1,1,1,0,
+            1,0,0,0, 1,0,0,1, 1,0,1,1, 1,0,1,0
+        };
+    default:
+        return {};
+    }
+}
+
+vsat::TargetReport make_scan_report(
+    double center_frequency_hz,
+    double bandwidth_hz,
+    double snr_db,
+    vsat::ModulationType modulation) {
+    vsat::TargetReport report;
+    report.detection.freq_start_hz = center_frequency_hz - bandwidth_hz * 0.5;
+    report.detection.freq_end_hz = center_frequency_hz + bandwidth_hz * 0.5;
+    report.detection.center_frequency_hz = center_frequency_hz;
+    report.detection.bandwidth_hz = bandwidth_hz;
+    report.detection.peak_power_db = snr_db;
+    report.detection.confidence = 0.9;
+    report.parameters.center_frequency_hz = center_frequency_hz;
+    report.parameters.bandwidth_hz = bandwidth_hz;
+    report.parameters.symbol_rate_bps = bandwidth_hz * 0.85;
+    report.parameters.snr_db = snr_db;
+    report.parameters.confidence = 0.9;
+    report.classification.type = modulation;
+    report.classification.confidence = 0.92;
+    return report;
+}
+
+double frequency_offset_tolerance_hz(vsat::ModulationType type) {
+    switch (type) {
+    case vsat::ModulationType::BPSK:
+    case vsat::ModulationType::QPSK:
+    case vsat::ModulationType::PSK8:
+        return 0.20e6;
+    case vsat::ModulationType::APSK16:
+    case vsat::ModulationType::APSK32:
+    case vsat::ModulationType::QAM16:
+    case vsat::ModulationType::QAM64:
+        return 0.40e6;
+    default:
+        return 0.25e6;
+    }
+}
+
+int expected_bits_per_symbol(vsat::ModulationType type) {
+    switch (type) {
+    case vsat::ModulationType::BPSK:
+        return 1;
+    case vsat::ModulationType::QPSK:
+        return 2;
+    case vsat::ModulationType::PSK8:
+        return 3;
+    case vsat::ModulationType::APSK16:
+    case vsat::ModulationType::QAM16:
+        return 4;
+    case vsat::ModulationType::APSK32:
+        return 5;
+    case vsat::ModulationType::QAM64:
+        return 6;
+    default:
+        return 0;
+    }
+}
+
+vsat::ProtocolFamily expected_protocol_family(vsat::ModulationType type) {
+    switch (type) {
+    case vsat::ModulationType::QPSK:
+    case vsat::ModulationType::PSK8:
+    case vsat::ModulationType::APSK16:
+        return vsat::ProtocolFamily::DVBS2;
+    case vsat::ModulationType::APSK32:
+        return vsat::ProtocolFamily::DVBS2X;
+    case vsat::ModulationType::QAM16:
+    case vsat::ModulationType::QAM64:
+        return vsat::ProtocolFamily::BroadbandVSAT;
+    case vsat::ModulationType::BPSK:
+    default:
+        return vsat::ProtocolFamily::GenericSatcom;
+    }
+}
+
+bool has_waveform_candidate(
+    const vsat::ProtocolParseResult& protocol,
+    vsat::WaveformCandidateType type) {
+    for (const auto& candidate : protocol.waveform_candidates) {
+        if (candidate.type == type) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool has_decode_plan(
+    const vsat::ProtocolParseResult& protocol,
+    vsat::DecodePathType path) {
+    for (const auto& plan : protocol.decode_plans) {
+        if (plan.path == path) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool has_protocol_field(const vsat::ProtocolParseResult& protocol, const std::string& name) {
+    for (const auto& field : protocol.summary_fields) {
+        if (field.name == name) {
+            return true;
+        }
+    }
+    for (const auto& field : protocol.parsed_fields) {
+        if (field.name == name) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool has_protocol_field_name_token(const vsat::ProtocolParseResult& protocol, const std::string& token) {
+    for (const auto& field : protocol.summary_fields) {
+        if (field.name.find(token) != std::string::npos) {
+            return true;
+        }
+    }
+    for (const auto& field : protocol.parsed_fields) {
+        if (field.name.find(token) != std::string::npos) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool has_protocol_field_value_token(const vsat::ProtocolParseResult& protocol, const std::string& token) {
+    for (const auto& field : protocol.summary_fields) {
+        if (field.value.find(token) != std::string::npos) {
+            return true;
+        }
+    }
+    for (const auto& field : protocol.parsed_fields) {
+        if (field.value.find(token) != std::string::npos) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool has_signal_match_token(const vsat::ProtocolParseResult& protocol, const std::string& token) {
+    for (const auto& match : protocol.signal_matches) {
+        if (match.system_name.find(token) != std::string::npos) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool has_frame_field(const vsat::FrameParseResult& frame_parse, const std::string& name) {
+    for (const auto& field : frame_parse.fields) {
+        if (field.name == name) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool has_frame_field_name_token(const vsat::FrameParseResult& frame_parse, const std::string& token) {
+    for (const auto& field : frame_parse.fields) {
+        if (field.name.find(token) != std::string::npos) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool has_frame_field_value_token(const vsat::FrameParseResult& frame_parse, const std::string& token) {
+    for (const auto& field : frame_parse.fields) {
+        if (field.value.find(token) != std::string::npos) {
+            return true;
+        }
+    }
+    return false;
+}
+
+std::vector<int> bits_from_u32(unsigned value, int width) {
+    std::vector<int> bits;
+    bits.reserve(static_cast<std::size_t>(width));
+    for (int index = width - 1; index >= 0; --index) {
+        bits.push_back((value >> index) & 1U ? 1 : 0);
+    }
+    return bits;
+}
+
+std::vector<int> alternating_bits(std::size_t count, int first_bit) {
+    std::vector<int> bits;
+    bits.reserve(count);
+    int current = first_bit ? 1 : 0;
+    for (std::size_t index = 0; index < count; ++index) {
+        bits.push_back(current);
+        current = 1 - current;
+    }
+    return bits;
+}
+
+void append_bits(std::vector<int>& target, const std::vector<int>& extra) {
+    target.insert(target.end(), extra.begin(), extra.end());
+}
+
+unsigned compute_dvb_bbheader_crc8(const std::vector<int>& bits72) {
+    static const int polynomial[] = {1, 1, 1, 0, 1, 0, 1, 0, 1};
+    if (bits72.size() != 72) {
+        return 0U;
+    }
+
+    std::vector<int> work = bits72;
+    work.insert(work.end(), 8, 0);
+
+    for (std::size_t index = 0; index < bits72.size(); ++index) {
+        if (work[index] == 0) {
+            continue;
+        }
+        for (std::size_t tap = 0; tap < 9; ++tap) {
+            work[index + tap] ^= polynomial[tap];
+        }
+    }
+
+    unsigned crc = 0U;
+    for (std::size_t index = bits72.size(); index < work.size(); ++index) {
+        crc = (crc << 1U) | static_cast<unsigned>(work[index] ? 1U : 0U);
+    }
+    return crc;
+}
+
+std::vector<int> build_dvb_bbheader_bits(
+    unsigned ts_gs,
+    unsigned sis_mis,
+    unsigned ccm_acm,
+    unsigned issyi,
+    unsigned npd,
+    unsigned rolloff,
+    unsigned matype2,
+    unsigned upl,
+    unsigned dfl,
+    unsigned sync,
+    unsigned syncd) {
+    std::vector<int> bits;
+    append_bits(bits, bits_from_u32(ts_gs, 2));
+    append_bits(bits, bits_from_u32(sis_mis, 1));
+    append_bits(bits, bits_from_u32(ccm_acm, 1));
+    append_bits(bits, bits_from_u32(issyi, 1));
+    append_bits(bits, bits_from_u32(npd, 1));
+    append_bits(bits, bits_from_u32(rolloff, 2));
+    append_bits(bits, bits_from_u32(matype2, 8));
+    append_bits(bits, bits_from_u32(upl, 16));
+    append_bits(bits, bits_from_u32(dfl, 16));
+    append_bits(bits, bits_from_u32(sync, 8));
+    append_bits(bits, bits_from_u32(syncd, 16));
+    append_bits(bits, bits_from_u32(compute_dvb_bbheader_crc8(bits), 8));
+    return bits;
+}
+
+}  // namespace
+
+int main() {
+    {
+        struct CatalogCase {
+            double center_frequency_hz;
+            double bandwidth_hz;
+            double symbol_rate_bps;
+            vsat::ModulationType modulation_type;
+            vsat::ProtocolFamily protocol_family;
+            const char* expected_system;
+        };
+
+        const CatalogCase catalog_cases[] = {
+            {1176.45e6, 20.0e6, 0.0, vsat::ModulationType::Unknown, vsat::ProtocolFamily::NavigationSpreadSpectrum, "GNSS_GPS_L5_Galileo_E5"},
+            {1575.42e6, 24.0e6, 0.0, vsat::ModulationType::Unknown, vsat::ProtocolFamily::NavigationSpreadSpectrum, "GNSS_GPS_L1_Galileo_E1"},
+            {1602.00e6, 16.0e6, 0.0, vsat::ModulationType::Unknown, vsat::ProtocolFamily::NavigationSpreadSpectrum, "GNSS_Glonass_L1"},
+            {1613.50e6, 5.0e6, 0.0, vsat::ModulationType::Unknown, vsat::ProtocolFamily::GenericSatcom, "Globalstar_LBand"},
+            {161.975e6, 25.0e3, 0.0, vsat::ModulationType::Unknown, vsat::ProtocolFamily::GenericSatcom, "AIS_Satellite"},
+            {406.05e6, 25.0e3, 0.0, vsat::ModulationType::Unknown, vsat::ProtocolFamily::GenericSatcom, "COSPAS_SARSAT_406"},
+            {10495.0e6, 2.0e6, 2.0e6, vsat::ModulationType::APSK16, vsat::ProtocolFamily::DVBS2, "QO100_Wideband_DVBS2"},
+            {2230.0e6, 1.0e6, 1.0e6, vsat::ModulationType::BPSK, vsat::ProtocolFamily::TTandC, "TTC_SBand"},
+        };
+
+        for (const auto& catalog_case : catalog_cases) {
+            const auto matches = vsat::match_signal_catalog(
+                vsat::SignalCatalogQuery{
+                    catalog_case.center_frequency_hz,
+                    catalog_case.bandwidth_hz,
+                    catalog_case.symbol_rate_bps,
+                    catalog_case.modulation_type,
+                    catalog_case.protocol_family},
+                4);
+
+            if (matches.empty() || matches.front().system_name != catalog_case.expected_system) {
+                std::cerr << "Smoke test failed: signal catalog mismatch for "
+                          << catalog_case.expected_system
+                          << " (got="
+                          << (matches.empty() ? "none" : matches.front().system_name)
+                          << ").\n";
+                return 1;
+            }
+        }
+    }
+
+    {
+        vsat::ProtocolParser parser;
+
+        auto make_handoff_report = [](
+                                      double center_frequency_hz,
+                                      double bandwidth_hz,
+                                      double symbol_rate_bps,
+                                      double snr_db,
+                                      vsat::ModulationType modulation,
+                                      double plateau_ratio,
+                                      double ripple_std_db,
+                                      double amplitude_std,
+                                      int phase_bin_count,
+                                      double timing_metric,
+                                      double frequency_coherence,
+                                      double mean_symbol_confidence,
+                                      double mean_bit_confidence) {
+            vsat::TargetReport report;
+            report.parameters.center_frequency_hz = center_frequency_hz;
+            report.parameters.bandwidth_hz = bandwidth_hz;
+            report.parameters.symbol_rate_bps = symbol_rate_bps;
+            report.parameters.snr_db = snr_db;
+            report.modulation_features.plateau_ratio = plateau_ratio;
+            report.modulation_features.ripple_std_db = ripple_std_db;
+            report.classification.type = modulation;
+            report.classification.confidence = 0.82;
+            report.constellation_features.has_iq = true;
+            report.constellation_features.amplitude_std = amplitude_std;
+            report.constellation_features.phase_bin_count = phase_bin_count;
+            report.constellation_features.timing_metric = timing_metric;
+            report.constellation_features.frequency_coherence = frequency_coherence;
+            report.demodulation.success = true;
+            report.demodulation.quality_score = 0.74;
+            report.demodulation.mean_symbol_confidence = mean_symbol_confidence;
+            report.demodulation.mean_bit_confidence = mean_bit_confidence;
+            report.demodulation.reliable = true;
+            report.demodulation.recommended_run_index = 0;
+            vsat::DemodulationRun run;
+            run.start_symbol = 0;
+            run.end_symbol = 31;
+            run.symbol_count = 32;
+            run.mean_symbol_confidence = mean_symbol_confidence;
+            run.mean_bit_confidence = mean_bit_confidence;
+            run.hard_bits.assign(64, 1);
+            run.soft_bit_metrics.assign(64, 0.75f);
+            report.demodulation.accepted_runs.push_back(run);
+            report.demodulation.accepted_run_count = 1;
+            return report;
+        };
+
+        auto check_optional_sync_and_parse = [](
+                                                const vsat::TargetReport& source_report,
+                                                const vsat::ProtocolParseResult& protocol,
+                                                vsat::DecodePathType decode_path,
+                                                const char* decode_name) {
+            vsat::TargetReport report = source_report;
+            report.protocol = protocol;
+
+            vsat::FrameSynchronizer synchronizer;
+            vsat::FrameParser frame_parser;
+            const auto frame_sync = synchronizer.synchronize(report);
+            report.frame_sync = frame_sync;
+            const auto frame_parse = frame_parser.parse(report);
+
+            bool has_requested_path = false;
+            for (const auto& match : frame_sync.matches) {
+                if (match.decode_path == decode_path) {
+                    has_requested_path = true;
+                    if (!match.success) {
+                        std::cerr << "Smoke test failed: " << decode_name
+                                  << " frame-sync entry exists but returned unsuccessful match.\n";
+                        return false;
+                    }
+                }
+            }
+
+            if (!has_requested_path) {
+                if (frame_parse.success) {
+                    std::cerr << "Smoke test failed: " << decode_name
+                              << " frame parse unexpectedly succeeded without a frame-sync match.\n";
+                    return false;
+                }
+                return true;
+            }
+
+            if (!frame_sync.ready_for_decode) {
+                std::cerr << "Smoke test failed: " << decode_name
+                          << " frame-sync match exists but ready_for_decode is false.\n";
+                return false;
+            }
+
+            if (frame_sync.recommended_match_index >= 0 &&
+                static_cast<std::size_t>(frame_sync.recommended_match_index) < frame_sync.matches.size() &&
+                frame_sync.matches[static_cast<std::size_t>(frame_sync.recommended_match_index)].decode_path == decode_path) {
+                if (frame_parse.path != decode_path) {
+                    std::cerr << "Smoke test failed: " << decode_name
+                              << " parser path does not follow recommended frame-sync path.\n";
+                    return false;
+                }
+                if (frame_parse.note.empty()) {
+                    std::cerr << "Smoke test failed: " << decode_name
+                              << " frame parser produced empty note for implemented path.\n";
+                    return false;
+                }
+                if (decode_path == vsat::DecodePathType::NavigationSpreadAcquisition) {
+                    if (!has_frame_field(frame_parse, "acquisition_state") ||
+                        !has_frame_field(frame_parse, "acquisition_profile") ||
+                        !has_frame_field(frame_parse, "acquisition_stage") ||
+                        !has_frame_field(frame_parse, "code_family_hint") ||
+                        !has_frame_field(frame_parse, "constellation_hint") ||
+                        !has_frame_field(frame_parse, "handoff_readiness") ||
+                        !has_frame_field(frame_parse, "acquisition_grade")) {
+                        std::cerr << "Smoke test failed: NavigationSpreadAcquisition parser did not expose expected acquisition fields.\n";
+                        return false;
+                    }
+                    if (!has_frame_field_name_token(frame_parse, "acquisition") ||
+                        !has_frame_field_value_token(frame_parse, "search")) {
+                        std::cerr << "Smoke test failed: NavigationSpreadAcquisition parser did not expose acquisition/search-oriented frame fields.\n";
+                        return false;
+                    }
+                }
+                if (decode_path == vsat::DecodePathType::AnalogNarrowbandMonitor) {
+                    if (!has_frame_field(frame_parse, "monitor_state") ||
+                        !has_frame_field(frame_parse, "tone_search_profile") ||
+                        !has_frame_field(frame_parse, "analog_mode_hint")) {
+                        std::cerr << "Smoke test failed: AnalogNarrowbandMonitor parser did not expose expected monitor fields.\n";
+                        return false;
+                    }
+                }
+                if (decode_path == vsat::DecodePathType::OFDMBroadbandGrid) {
+                    if (!has_frame_field(frame_parse, "grid_entry_hint") ||
+                        !has_frame_field(frame_parse, "matched_pattern") ||
+                        !has_frame_field(frame_parse, "provider_hint") ||
+                        !has_frame_field(frame_parse, "frame_entry_readiness")) {
+                        std::cerr << "Smoke test failed: OFDMBroadbandGrid parser did not expose expected grid/frame-entry fields.\n";
+                        return false;
+                    }
+                }
+            }
+
+            return true;
+        };
+
+        {
+            const vsat::TargetReport report = make_handoff_report(
+                1545.0e6,
+                2.0e6,
+                1.2e6,
+                12.0,
+                vsat::ModulationType::QPSK,
+                0.58,
+                0.35,
+                0.12,
+                6,
+                0.72,
+                0.66,
+                0.78,
+                0.81);
+            const auto parsed = parser.parse(report);
+            if (!has_waveform_candidate(parsed, vsat::WaveformCandidateType::PiBy4QPSK)) {
+                std::cerr << "Smoke test failed: protocol parser did not expose pi/4-QPSK candidate.\n";
+                return 1;
+            }
+        }
+
+        {
+            const vsat::TargetReport report = make_handoff_report(
+                2230.0e6,
+                1.5e6,
+                1.0e6,
+                11.0,
+                vsat::ModulationType::QPSK,
+                0.52,
+                0.28,
+                0.10,
+                5,
+                0.76,
+                0.70,
+                0.80,
+                0.82);
+            const auto parsed = parser.parse(report);
+            if (!has_waveform_candidate(parsed, vsat::WaveformCandidateType::OQPSK)) {
+                std::cerr << "Smoke test failed: protocol parser did not expose OQPSK candidate.\n";
+                return 1;
+            }
+            if (!has_decode_plan(parsed, vsat::DecodePathType::CCSDSTransferFrame)) {
+                std::cerr << "Smoke test failed: protocol parser did not expose OQPSK-aligned CCSDS decode plan"
+                          << " (family=" << vsat::to_string(parsed.family)
+                          << ", decode_plans=" << parsed.decode_plans.size()
+                          << ", recommended_decode_plan_index=" << parsed.recommended_decode_plan_index
+                          << ").\n";
+                return 1;
+            }
+        }
+
+        {
+            const vsat::TargetReport report = make_handoff_report(
+                161.975e6,
+                25.0e3,
+                9.6e3,
+                10.0,
+                vsat::ModulationType::BPSK,
+                0.32,
+                0.16,
+                0.05,
+                2,
+                0.45,
+                0.40,
+                0.74,
+                0.78);
+            const auto parsed = parser.parse(report);
+            if (!has_waveform_candidate(parsed, vsat::WaveformCandidateType::GMSK)) {
+                std::cerr << "Smoke test failed: protocol parser did not expose GMSK candidate.\n";
+                return 1;
+            }
+            if (!has_decode_plan(parsed, vsat::DecodePathType::AISGMSK)) {
+                std::cerr << "Smoke test failed: protocol parser did not expose AIS_GMSK decode plan.\n";
+                return 1;
+            }
+        }
+
+        {
+            const vsat::TargetReport report = make_handoff_report(
+                12000.0e6,
+                80.0e6,
+                0.0,
+                16.0,
+                vsat::ModulationType::QAM16,
+                0.84,
+                1.25,
+                0.34,
+                8,
+                0.55,
+                0.30,
+                0.66,
+                0.72);
+            const auto parsed = parser.parse(report);
+            if (!has_waveform_candidate(parsed, vsat::WaveformCandidateType::OFDM)) {
+                std::cerr << "Smoke test failed: protocol parser did not expose OFDM candidate.\n";
+                return 1;
+            }
+            if (!has_decode_plan(parsed, vsat::DecodePathType::OFDMBroadbandGrid)) {
+                std::cerr << "Smoke test failed: protocol parser did not expose OFDM broadband decode plan.\n";
+                return 1;
+            }
+        }
+
+        {
+            const vsat::TargetReport report = make_handoff_report(
+                406.05e6,
+                25.0e3,
+                0.0,
+                9.0,
+                vsat::ModulationType::Unknown,
+                0.20,
+                0.12,
+                0.04,
+                1,
+                0.22,
+                0.18,
+                0.55,
+                0.52);
+            const auto parsed = parser.parse(report);
+            if (!has_decode_plan(parsed, vsat::DecodePathType::COSPASSARSATBurst)) {
+                std::cerr << "Smoke test failed: protocol parser did not expose COSPAS-SARSAT burst decode plan.\n";
+                return 1;
+            }
+        }
+
+        {
+            const vsat::TargetReport report = make_handoff_report(
+                1575.42e6,
+                24.0e6,
+                0.0,
+                14.0,
+                vsat::ModulationType::Unknown,
+                0.74,
+                0.08,
+                0.03,
+                2,
+                0.18,
+                0.20,
+                0.42,
+                0.45);
+            const auto parsed = parser.parse(report);
+            if (parsed.family != vsat::ProtocolFamily::NavigationSpreadSpectrum) {
+                std::cerr << "Smoke test failed: protocol parser did not classify GNSS-like signal as NavigationSpreadSpectrum"
+                          << " (family=" << vsat::to_string(parsed.family)
+                          << ", protocol_name=" << parsed.protocol_name
+                          << ", signal_system="
+                          << (parsed.signal_matches.empty() ? "none" : parsed.signal_matches.front().system_name)
+                          << ").\n";
+                return 1;
+            }
+            if (!has_decode_plan(parsed, vsat::DecodePathType::NavigationSpreadAcquisition)) {
+                std::cerr << "Smoke test failed: protocol parser did not expose NavigationSpreadAcquisition decode plan.\n";
+                return 1;
+            }
+            if (parsed.protocol_name.find("Navigation") == std::string::npos) {
+                std::cerr << "Smoke test failed: navigation-style protocol name is not navigation-oriented (name="
+                          << parsed.protocol_name << ").\n";
+                return 1;
+            }
+            if (!has_signal_match_token(parsed, "GNSS_")) {
+                std::cerr << "Smoke test failed: GNSS-like case did not keep any GNSS signal-system match.\n";
+                return 1;
+            }
+            if (!has_protocol_field(parsed, "spread_spectrum_hint")) {
+                std::cerr << "Smoke test failed: navigation parser did not expose spread-spectrum hint fields.\n";
+                return 1;
+            }
+            if (!has_protocol_field(parsed, "navigation_constellation_hint") ||
+                !has_protocol_field(parsed, "navigation_acquisition_hint") ||
+                !has_protocol_field(parsed, "navigation_doppler_search_hint") ||
+                !has_protocol_field(parsed, "navigation_acquisition_window_hint") ||
+                !has_protocol_field(parsed, "prn_family_hint") ||
+                !has_protocol_field(parsed, "message_family_hint") ||
+                !has_protocol_field(parsed, "navigation_search_profile") ||
+                !has_protocol_field(parsed, "doppler_search_window_hz") ||
+                !has_protocol_field(parsed, "code_period_hint_ms")) {
+                std::cerr << "Smoke test failed: navigation parser did not expose detailed constellation/search/acquisition hints.\n";
+                return 1;
+            }
+            if (!has_protocol_field_name_token(parsed, "constellation") ||
+                !has_protocol_field_name_token(parsed, "search") ||
+                !has_protocol_field_name_token(parsed, "acquisition")) {
+                std::cerr << "Smoke test failed: navigation parser output is missing constellation/search/acquisition-oriented fields.\n";
+                return 1;
+            }
+            if (has_decode_plan(parsed, vsat::DecodePathType::AnalogNarrowbandMonitor)) {
+                std::cerr << "Smoke test failed: navigation case unexpectedly exposed analog monitor decode path.\n";
+                return 1;
+            }
+            if (has_decode_plan(parsed, vsat::DecodePathType::OFDMBroadbandGrid)) {
+                std::cerr << "Smoke test failed: navigation case unexpectedly exposed OFDM broadband decode path.\n";
+                return 1;
+            }
+            if (!check_optional_sync_and_parse(
+                    report,
+                    parsed,
+                    vsat::DecodePathType::NavigationSpreadAcquisition,
+                    "NavigationSpreadAcquisition")) {
+                return 1;
+            }
+        }
+
+        {
+            const vsat::TargetReport report = make_handoff_report(
+                10489.70e6,
+                8.0e3,
+                0.0,
+                7.0,
+                vsat::ModulationType::Unknown,
+                0.12,
+                0.02,
+                0.01,
+                1,
+                0.12,
+                0.10,
+                0.36,
+                0.34);
+            const auto parsed = parser.parse(report);
+            if (parsed.family != vsat::ProtocolFamily::AnalogTransponder) {
+                std::cerr << "Smoke test failed: protocol parser did not classify narrowband transponder-like signal as AnalogTransponder"
+                          << " (family=" << vsat::to_string(parsed.family)
+                          << ", protocol_name=" << parsed.protocol_name
+                          << ", signal_system="
+                          << (parsed.signal_matches.empty() ? "none" : parsed.signal_matches.front().system_name)
+                          << ").\n";
+                return 1;
+            }
+            if (!has_decode_plan(parsed, vsat::DecodePathType::AnalogNarrowbandMonitor)) {
+                std::cerr << "Smoke test failed: protocol parser did not expose AnalogNarrowbandMonitor decode plan.\n";
+                return 1;
+            }
+            if (parsed.protocol_name.find("Analog") == std::string::npos) {
+                std::cerr << "Smoke test failed: analog-style protocol name is not analog-oriented (name="
+                          << parsed.protocol_name << ").\n";
+                return 1;
+            }
+            if (!has_protocol_field(parsed, "analog_mode_hint")) {
+                std::cerr << "Smoke test failed: analog parser did not expose analog mode hint fields.\n";
+                return 1;
+            }
+            if (!has_protocol_field(parsed, "demod_path_hint") ||
+                !has_protocol_field(parsed, "digital_frame_expectation")) {
+                std::cerr << "Smoke test failed: analog parser did not expose monitor-path framing expectations.\n";
+                return 1;
+            }
+            if (!has_signal_match_token(parsed, "QO100") &&
+                !has_signal_match_token(parsed, "Analog_Transponder")) {
+                std::cerr << "Smoke test failed: analog case did not keep expected narrowband signal matches.\n";
+                return 1;
+            }
+            if (has_decode_plan(parsed, vsat::DecodePathType::NavigationSpreadAcquisition)) {
+                std::cerr << "Smoke test failed: analog case unexpectedly exposed navigation acquisition decode path.\n";
+                return 1;
+            }
+            if (has_decode_plan(parsed, vsat::DecodePathType::OFDMBroadbandGrid)) {
+                std::cerr << "Smoke test failed: analog case unexpectedly exposed OFDM broadband decode path.\n";
+                return 1;
+            }
+            if (!check_optional_sync_and_parse(
+                    report,
+                    parsed,
+                    vsat::DecodePathType::AnalogNarrowbandMonitor,
+                    "AnalogNarrowbandMonitor")) {
+                return 1;
+            }
+        }
+
+        {
+            const vsat::TargetReport report = make_handoff_report(
+                11750.0e6,
+                120.0e6,
+                0.0,
+                18.0,
+                vsat::ModulationType::Unknown,
+                0.90,
+                1.30,
+                0.35,
+                8,
+                0.48,
+                0.30,
+                0.65,
+                0.70);
+            const auto parsed = parser.parse(report);
+            if (parsed.family != vsat::ProtocolFamily::OFDMBroadband) {
+                std::cerr << "Smoke test failed: protocol parser did not classify OneWeb-like broadband carrier as OFDMBroadband"
+                          << " (family=" << vsat::to_string(parsed.family)
+                          << ", protocol_name=" << parsed.protocol_name
+                          << ", signal_system="
+                          << (parsed.signal_matches.empty() ? "none" : parsed.signal_matches.front().system_name)
+                          << ").\n";
+                return 1;
+            }
+            if (!has_decode_plan(parsed, vsat::DecodePathType::OFDMBroadbandGrid)) {
+                std::cerr << "Smoke test failed: OFDM broadband family case did not expose OFDMBroadbandGrid decode plan.\n";
+                return 1;
+            }
+            if (parsed.protocol_name.find("OFDM") == std::string::npos) {
+                std::cerr << "Smoke test failed: OFDM broadband protocol name is not OFDM-oriented (name="
+                          << parsed.protocol_name << ").\n";
+                return 1;
+            }
+            if (!has_protocol_field(parsed, "ofdm_network_cluster_hint") ||
+                !has_protocol_field(parsed, "ofdm_network_hint") ||
+                !has_protocol_field(parsed, "ofdm_provider_overlap") ||
+                !has_protocol_field(parsed, "ofdm_subcarrier_density_hint") ||
+                !has_protocol_field(parsed, "ofdm_beam_profile_hint") ||
+                !has_protocol_field(parsed, "next_stage")) {
+                std::cerr << "Smoke test failed: OFDM broadband parser did not expose provider/network/grid-level protocol hints.\n";
+                return 1;
+            }
+            if (!has_protocol_field_name_token(parsed, "network") ||
+                !has_protocol_field_name_token(parsed, "provider")) {
+                std::cerr << "Smoke test failed: OFDM broadband parser output is missing network/provider-oriented fields.\n";
+                return 1;
+            }
+            if (!has_protocol_field_value_token(parsed, "grid")) {
+                std::cerr << "Smoke test failed: OFDM broadband parser output is missing grid-oriented stage hints.\n";
+                return 1;
+            }
+            if (!has_signal_match_token(parsed, "OneWeb") &&
+                !has_signal_match_token(parsed, "Starlink") &&
+                !has_signal_match_token(parsed, "Kuiper") &&
+                !has_signal_match_token(parsed, "Telesat")) {
+                std::cerr << "Smoke test failed: OFDM broadband case did not keep expected LEO broadband signal matches.\n";
+                return 1;
+            }
+            if (has_decode_plan(parsed, vsat::DecodePathType::NavigationSpreadAcquisition) ||
+                has_decode_plan(parsed, vsat::DecodePathType::AnalogNarrowbandMonitor)) {
+                std::cerr << "Smoke test failed: OFDM broadband case unexpectedly exposed navigation/analog decode paths.\n";
+                return 1;
+            }
+        }
+
+        {
+            const vsat::TargetReport report = make_handoff_report(
+                19000.0e6,
+                180.0e6,
+                0.0,
+                17.0,
+                vsat::ModulationType::Unknown,
+                0.92,
+                1.35,
+                0.36,
+                8,
+                0.50,
+                0.28,
+                0.64,
+                0.71);
+            const auto parsed = parser.parse(report);
+            if (parsed.family != vsat::ProtocolFamily::OFDMBroadband &&
+                parsed.family != vsat::ProtocolFamily::BroadbandVSAT) {
+                std::cerr << "Smoke test failed: Ka-band LEO-like broadband carrier did not map to OFDM/Broadband family"
+                          << " (family=" << vsat::to_string(parsed.family)
+                          << ", protocol_name=" << parsed.protocol_name
+                          << ").\n";
+                return 1;
+            }
+            if (!has_signal_match_token(parsed, "Starlink") &&
+                !has_signal_match_token(parsed, "Kuiper") &&
+                !has_signal_match_token(parsed, "Telesat") &&
+                !has_signal_match_token(parsed, "Inmarsat_GX")) {
+                std::cerr << "Smoke test failed: Ka-band broadband case did not keep expected constellation/gateway matches.\n";
+                return 1;
+            }
+            if (parsed.family == vsat::ProtocolFamily::OFDMBroadband) {
+                if (!has_decode_plan(parsed, vsat::DecodePathType::OFDMBroadbandGrid)) {
+                    std::cerr << "Smoke test failed: Ka-band OFDM broadband case did not expose OFDMBroadbandGrid decode plan.\n";
+                    return 1;
+                }
+                if (!has_protocol_field(parsed, "ofdm_network_hint") ||
+                    !has_protocol_field(parsed, "ofdm_network_cluster_hint")) {
+                    std::cerr << "Smoke test failed: Ka-band OFDM broadband case did not expose provider/network hints.\n";
+                    return 1;
+                }
+            }
+            if (has_decode_plan(parsed, vsat::DecodePathType::NavigationSpreadAcquisition) ||
+                has_decode_plan(parsed, vsat::DecodePathType::AnalogNarrowbandMonitor)) {
+                std::cerr << "Smoke test failed: Ka-band broadband case unexpectedly exposed navigation/analog decode paths.\n";
+                return 1;
+            }
+        }
+    }
+
+    {
+        vsat::FrameSynchronizer synchronizer;
+        vsat::FrameParser frame_parser;
+
+        auto make_frame_sync_target = [](
+                                          const std::vector<int>& bits,
+                                          vsat::DecodePathType path,
+                                          vsat::FrameSyncStrategyType strategy,
+                                          std::size_t minimum_payload_bits) {
+            vsat::TargetReport report;
+            report.protocol.success = true;
+            report.protocol.handoff.valid = true;
+            report.protocol.handoff.hard_bits = bits;
+            report.protocol.handoff.bit_count = bits.size();
+            vsat::DecodePlan plan;
+            plan.path = path;
+            plan.frame_sync_strategy = strategy;
+            plan.confidence = 0.85;
+            plan.minimum_payload_bits = minimum_payload_bits;
+            report.protocol.decode_plans.push_back(plan);
+            report.protocol.recommended_decode_plan_index = 0;
+            return report;
+        };
+
+        {
+            std::vector<int> bits = {1, 1, 0};
+            append_bits(bits, alternating_bits(24, 0));
+            append_bits(bits, bits_from_u32(0x7E, 8));
+            bits.insert(bits.end(), 64, 1);
+            const auto report = make_frame_sync_target(
+                bits,
+                vsat::DecodePathType::AISGMSK,
+                vsat::FrameSyncStrategyType::BurstPreambleCorrelation,
+                168);
+            const auto frame_sync = synchronizer.synchronize(report);
+            if (!frame_sync.ready_for_decode ||
+                frame_sync.recommended_match_index != 0 ||
+                frame_sync.matches.empty() ||
+                frame_sync.matches.front().bit_offset != 3 ||
+                frame_sync.matches.front().decode_path != vsat::DecodePathType::AISGMSK) {
+                std::cerr << "Smoke test failed: frame synchronizer did not match AIS preamble/flag.\n";
+                return 1;
+            }
+            auto parsed_report = report;
+            parsed_report.frame_sync = frame_sync;
+            const auto frame_parse = frame_parser.parse(parsed_report);
+            if (!frame_parse.success ||
+                frame_parse.path != vsat::DecodePathType::AISGMSK ||
+                !has_frame_field(frame_parse, "message_type") ||
+                !has_frame_field(frame_parse, "mmsi")) {
+                std::cerr << "Smoke test failed: frame parser did not parse AIS header fields.\n";
+                return 1;
+            }
+        }
+
+        {
+            std::vector<int> bits = {0, 1, 0, 1};
+            append_bits(bits, alternating_bits(16, 1));
+            append_bits(bits, bits_from_u32(0xA5C3F0, 24));
+            append_bits(bits, bits_from_u32(0x19D2, 16));
+            bits.insert(bits.end(), 40, 0);
+            const auto report = make_frame_sync_target(
+                bits,
+                vsat::DecodePathType::COSPASSARSATBurst,
+                vsat::FrameSyncStrategyType::NoncoherentBurstEnergy,
+                112);
+            const auto frame_sync = synchronizer.synchronize(report);
+            if (!frame_sync.ready_for_decode ||
+                frame_sync.matches.empty() ||
+                frame_sync.matches.front().bit_offset != 4 ||
+                frame_sync.matches.front().decode_path != vsat::DecodePathType::COSPASSARSATBurst) {
+                std::cerr << "Smoke test failed: frame synchronizer did not match COSPAS-SARSAT burst preamble.\n";
+                return 1;
+            }
+            auto parsed_report = report;
+            parsed_report.frame_sync = frame_sync;
+            const auto frame_parse = frame_parser.parse(parsed_report);
+            if (!frame_parse.success ||
+                frame_parse.path != vsat::DecodePathType::COSPASSARSATBurst ||
+                !has_frame_field(frame_parse, "burst_payload_bits_available") ||
+                !has_frame_field(frame_parse, "burst_fragment_hex")) {
+                std::cerr << "Smoke test failed: frame parser did not expose COSPAS-SARSAT burst fields.\n";
+                return 1;
+            }
+        }
+
+        {
+            std::vector<int> bits = {1, 0, 1, 0, 0, 1, 1};
+            append_bits(
+                bits,
+                build_dvb_bbheader_bits(
+                    3,
+                    0,
+                    0,
+                    0,
+                    0,
+                    1,
+                    0,
+                    1504,
+                    4096,
+                    0x47,
+                    0));
+            bits.insert(bits.end(), 512, 0);
+            const auto report = make_frame_sync_target(
+                bits,
+                vsat::DecodePathType::DVBS2BasebandFrame,
+                vsat::FrameSyncStrategyType::BBHeaderSearch,
+                648);
+            const auto frame_sync = synchronizer.synchronize(report);
+            if (!frame_sync.ready_for_decode ||
+                frame_sync.matches.empty() ||
+                frame_sync.matches.front().bit_offset != 7 ||
+                frame_sync.matches.front().decode_path != vsat::DecodePathType::DVBS2BasebandFrame ||
+                frame_sync.matches.front().matched_bits != 80 ||
+                frame_sync.matches.front().estimated_frame_length_bits != 4176) {
+                std::cerr << "Smoke test failed: frame synchronizer did not match DVB BBHEADER.\n";
+                return 1;
+            }
+            auto parsed_report = report;
+            parsed_report.frame_sync = frame_sync;
+            const auto frame_parse = frame_parser.parse(parsed_report);
+            if (!frame_parse.success ||
+                frame_parse.path != vsat::DecodePathType::DVBS2BasebandFrame ||
+                !has_frame_field(frame_parse, "matype1_stream_format") ||
+                !has_frame_field(frame_parse, "dfl_bits") ||
+                !has_frame_field(frame_parse, "bbheader_crc_valid")) {
+                std::cerr << "Smoke test failed: frame parser did not parse DVB BBHEADER fields.\n";
+                return 1;
+            }
+        }
+
+        {
+            std::vector<int> bits = {0, 1, 1, 0, 1};
+            append_bits(bits, bits_from_u32(0x1ACFFC1D, 32));
+            bits.insert(bits.end(), 96, 0);
+            const auto report = make_frame_sync_target(
+                bits,
+                vsat::DecodePathType::CCSDSTransferFrame,
+                vsat::FrameSyncStrategyType::ASMCorrelation,
+                256);
+            const auto frame_sync = synchronizer.synchronize(report);
+            if (!frame_sync.ready_for_decode ||
+                frame_sync.matches.empty() ||
+                frame_sync.matches.front().bit_offset != 5 ||
+                frame_sync.matches.front().decode_path != vsat::DecodePathType::CCSDSTransferFrame) {
+                std::cerr << "Smoke test failed: frame synchronizer did not match CCSDS ASM.\n";
+                return 1;
+            }
+            auto parsed_report = report;
+            parsed_report.frame_sync = frame_sync;
+            const auto frame_parse = frame_parser.parse(parsed_report);
+            if (!frame_parse.success ||
+                frame_parse.path != vsat::DecodePathType::CCSDSTransferFrame ||
+                !has_frame_field(frame_parse, "spacecraft_id") ||
+                !has_frame_field(frame_parse, "virtual_channel_id")) {
+                std::cerr << "Smoke test failed: frame parser did not parse CCSDS primary header fields.\n";
+                return 1;
+            }
+        }
+
+        {
+            std::vector<int> bits = {0, 0};
+            append_bits(bits, alternating_bits(16, 1));
+            append_bits(bits, bits_from_u32(0x1ACF, 16));
+            bits.insert(bits.end(), 64, 1);
+            const auto report = make_frame_sync_target(
+                bits,
+                vsat::DecodePathType::TTandCBurst,
+                vsat::FrameSyncStrategyType::ASMCorrelation,
+                128);
+            const auto frame_sync = synchronizer.synchronize(report);
+            if (!frame_sync.ready_for_decode ||
+                frame_sync.matches.empty() ||
+                frame_sync.matches.front().bit_offset != 2 ||
+                frame_sync.matches.front().decode_path != vsat::DecodePathType::TTandCBurst) {
+                std::cerr << "Smoke test failed: frame synchronizer did not match TT&C burst sync.\n";
+                return 1;
+            }
+            auto parsed_report = report;
+            parsed_report.frame_sync = frame_sync;
+            const auto frame_parse = frame_parser.parse(parsed_report);
+            if (!frame_parse.success ||
+                frame_parse.path != vsat::DecodePathType::TTandCBurst ||
+                !has_frame_field(frame_parse, "command_word")) {
+                std::cerr << "Smoke test failed: frame parser did not parse TT&C burst header fields.\n";
+                return 1;
+            }
+        }
+
+        {
+            std::vector<std::complex<float>> ofdm_samples;
+            const std::vector<std::complex<float>> payload = {
+                {1.0f, 0.0f}, {0.0f, 1.0f}, {-1.0f, 0.0f}, {0.0f, -1.0f},
+                {0.5f, 0.5f}, {-0.5f, 0.5f}, {0.5f, -0.5f}, {-0.5f, -0.5f},
+            };
+            ofdm_samples.push_back({0.2f, -0.1f});
+            ofdm_samples.push_back({-0.1f, 0.1f});
+            ofdm_samples.push_back(payload[6]);
+            ofdm_samples.push_back(payload[7]);
+            ofdm_samples.insert(ofdm_samples.end(), payload.begin(), payload.end());
+            ofdm_samples.push_back(payload[6]);
+            ofdm_samples.push_back(payload[7]);
+            ofdm_samples.insert(ofdm_samples.end(), payload.begin(), payload.end());
+
+            vsat::TargetReport report;
+            report.protocol.success = true;
+            report.protocol.handoff.valid = true;
+            report.iq_capture.samples = ofdm_samples;
+            vsat::DecodePlan plan;
+            plan.path = vsat::DecodePathType::OFDMBroadbandGrid;
+            plan.frame_sync_strategy = vsat::FrameSyncStrategyType::CyclicPrefixCorrelation;
+            plan.confidence = 0.80;
+            plan.minimum_payload_bits = 512;
+            report.protocol.decode_plans.push_back(plan);
+            report.protocol.recommended_decode_plan_index = 0;
+
+            const auto frame_sync = synchronizer.synchronize(report);
+            if (!frame_sync.ready_for_decode ||
+                frame_sync.matches.empty() ||
+                frame_sync.matches.front().decode_path != vsat::DecodePathType::OFDMBroadbandGrid ||
+                frame_sync.matches.front().sample_offset != 2 ||
+                frame_sync.matches.front().estimated_symbol_span_samples != 10) {
+                std::cerr << "Smoke test failed: frame synchronizer did not detect OFDM cyclic prefix"
+                          << " (ready=" << frame_sync.ready_for_decode
+                          << ", matches=" << frame_sync.matches.size();
+                if (!frame_sync.matches.empty()) {
+                    std::cerr << ", path=" << vsat::to_string(frame_sync.matches.front().decode_path)
+                              << ", sample_offset=" << frame_sync.matches.front().sample_offset
+                              << ", symbol_span_samples=" << frame_sync.matches.front().estimated_symbol_span_samples
+                              << ", confidence=" << frame_sync.matches.front().confidence;
+                }
+                std::cerr << ").\n";
+                return 1;
+            }
+            auto parsed_report = report;
+            parsed_report.frame_sync = frame_sync;
+            const auto frame_parse = frame_parser.parse(parsed_report);
+            if (!frame_parse.success ||
+                frame_parse.path != vsat::DecodePathType::OFDMBroadbandGrid ||
+                !has_frame_field(frame_parse, "ofdm_symbol_start_sample") ||
+                !has_frame_field(frame_parse, "estimated_symbol_span_samples") ||
+                !has_frame_field(frame_parse, "grid_entry_hint") ||
+                !has_frame_field(frame_parse, "provider_hint") ||
+                !has_frame_field(frame_parse, "frame_entry_readiness") ||
+                !has_frame_field(frame_parse, "payload_window_bits") ||
+                !has_frame_field(frame_parse, "matched_pattern")) {
+                std::cerr << "Smoke test failed: frame parser did not expose OFDM grid fields.\n";
+                return 1;
+            }
+        }
+    }
+
+    {
+        vsat::ResultSorter sorter;
+
+        {
+            vsat::TargetReport report;
+            report.classification.type = vsat::ModulationType::QPSK;
+            report.classification.confidence = 0.90;
+            report.demodulation.quality_score = 0.86;
+            report.protocol.success = true;
+            report.protocol.family = vsat::ProtocolFamily::DVBS2;
+            report.protocol.protocol_name = "DVB-S2_candidate";
+            report.protocol.confidence = 0.88;
+            report.protocol.recommended_signal_match_index = 0;
+            report.protocol.signal_matches.push_back(vsat::SignalCatalogMatch{
+                "QO100_Wideband_DVBS2", "Ku", vsat::ProtocolFamily::DVBS2, 0.0, 0.0, 0.91, "", "", "", ""});
+            report.frame_sync.ready_for_decode = true;
+            report.frame_sync.recommended_match_index = 0;
+            report.frame_sync.matches.push_back(vsat::FrameSyncMatch{
+                vsat::DecodePathType::DVBS2BasebandFrame,
+                vsat::FrameSyncStrategyType::BBHeaderSearch,
+                true,
+                0.89,
+                0,
+                0,
+                80,
+                4096,
+                0,
+                0,
+                "DVB_BBHEADER_CRC8",
+                ""});
+            report.frame_parse.success = true;
+            report.frame_parse.path = vsat::DecodePathType::DVBS2BasebandFrame;
+
+            const auto sorted = sorter.classify(report);
+            if (!sorted.success ||
+                sorted.bucket != vsat::SortBucketType::ParsedFrame ||
+                !sorted.public_standard ||
+                sorted.parse_stage != "FrameParsed" ||
+                sorted.signal_system != "QO100_Wideband_DVBS2") {
+                std::cerr << "Smoke test failed: result sorter did not classify parsed DVB target correctly.\n";
+                return 1;
+            }
+        }
+
+        {
+            vsat::TargetReport report;
+            report.classification.type = vsat::ModulationType::Unknown;
+            report.classification.confidence = 0.30;
+            report.demodulation.quality_score = 0.25;
+
+            const auto sorted = sorter.classify(report);
+            if (sorted.bucket != vsat::SortBucketType::CarrierOnly ||
+                sorted.parse_stage != "CarrierOnly") {
+                std::cerr << "Smoke test failed: result sorter did not classify carrier-only target correctly.\n";
+                return 1;
+            }
+        }
+
+        {
+            vsat::TargetReport report;
+            report.classification.type = vsat::ModulationType::Unknown;
+            report.classification.confidence = 0.74;
+            report.demodulation.quality_score = 0.78;
+            report.protocol.family = vsat::ProtocolFamily::NavigationSpreadSpectrum;
+            report.frame_parse.success = true;
+            report.frame_parse.path = vsat::DecodePathType::NavigationSpreadAcquisition;
+            report.frame_parse.fields.push_back({"navigation_constellation", "GPS_Galileo", 0.80});
+            report.frame_parse.fields.push_back({"navigation_band", "L1_E1_B1", 0.78});
+            report.frame_parse.fields.push_back({"acquisition_state", "code_phase_ready", 0.84});
+            report.frame_parse.fields.push_back({"handoff_readiness", "ready_iq_and_bits", 0.82});
+
+            const auto sorted = sorter.classify(report);
+            if (!sorted.success ||
+                sorted.primary_label.find("NAV_") == std::string::npos ||
+                sorted.decode_path.find("Navigation_SpreadAcquisition") == std::string::npos ||
+                sorted.note.find("Navigation context") == std::string::npos) {
+                std::cerr << "Smoke test failed: result sorter did not emit enriched navigation label/path.\n";
+                return 1;
+            }
+        }
+
+        {
+            vsat::TargetReport report;
+            report.classification.type = vsat::ModulationType::Unknown;
+            report.classification.confidence = 0.76;
+            report.demodulation.quality_score = 0.80;
+            report.protocol.family = vsat::ProtocolFamily::OFDMBroadband;
+            report.frame_parse.success = true;
+            report.frame_parse.path = vsat::DecodePathType::OFDMBroadbandGrid;
+            report.frame_parse.fields.push_back({"ofdm_network_hint", "Starlink", 0.82});
+            report.frame_parse.fields.push_back({"ofdm_catalog_band_family", "Ka", 0.78});
+            report.frame_parse.fields.push_back({"grid_entry_hint", "wide_symbol_grid", 0.76});
+            report.frame_parse.fields.push_back({"frame_entry_readiness", "ready_for_frame_entry", 0.80});
+
+            const auto sorted = sorter.classify(report);
+            if (!sorted.success ||
+                sorted.primary_label.find("OFDM_") == std::string::npos ||
+                sorted.decode_path.find("OFDM_BroadbandGrid") == std::string::npos ||
+                sorted.note.find("OFDM broadband context") == std::string::npos) {
+                std::cerr << "Smoke test failed: result sorter did not emit enriched OFDM label/path.\n";
+                return 1;
+            }
+        }
+    }
+
+    {
+        const vsat::ModulationType direct_cases[] = {
+            vsat::ModulationType::BPSK,
+            vsat::ModulationType::QPSK,
+            vsat::ModulationType::PSK8,
+            vsat::ModulationType::QAM16,
+        };
+
+        vsat::Demodulator demodulator({512});
+        for (const auto modulation : direct_cases) {
+            vsat::SynchronizedIQ synchronized_iq;
+            synchronized_iq.valid = true;
+            synchronized_iq.symbols = direct_test_symbols(modulation);
+            synchronized_iq.sample_rate_hz = 1.0e6;
+            synchronized_iq.center_frequency_hz = 12.0e9;
+
+            vsat::ParameterEstimate estimate;
+            estimate.snr_db = 25.0;
+
+            vsat::ClassificationResult classification;
+            classification.type = modulation;
+            classification.confidence = 0.95;
+
+            const vsat::DemodulationResult result =
+                demodulator.demodulate(synchronized_iq, estimate, classification);
+            if (!result.success) {
+                std::cerr << "Smoke test failed: direct demodulation returned failure for "
+                          << vsat::to_string(modulation) << ".\n";
+                return 1;
+            }
+
+            if (result.hard_bits != expected_direct_bits(modulation)) {
+                std::cerr << "Smoke test failed: direct demod bit mapping mismatch for "
+                          << vsat::to_string(modulation) << ".\n";
+                return 1;
+            }
+
+            if (result.mean_symbol_error > 1.0e-6 || result.evm_rms > 1.0e-3) {
+                std::cerr << "Smoke test failed: direct demod metrics should be near zero for "
+                          << vsat::to_string(modulation) << ".\n";
+                return 1;
+            }
+
+            if (result.screened_hard_bits != expected_direct_bits(modulation) ||
+                result.accepted_symbols != result.decided_symbols ||
+                result.rejected_symbols != 0) {
+                std::cerr << "Smoke test failed: direct demod symbol screening should fully accept "
+                          << vsat::to_string(modulation) << ".\n";
+                return 1;
+            }
+
+            if (result.accepted_run_count != 1 ||
+                result.longest_accepted_run_symbols != result.decided_symbols ||
+                result.longest_accepted_run_bits != result.screened_hard_bits.size() ||
+                result.recommended_run_index != 0 ||
+                result.accepted_runs.size() != 1) {
+                std::cerr << "Smoke test failed: direct demod run structure should contain one full run for "
+                          << vsat::to_string(modulation) << ".\n";
+                return 1;
+            }
+
+            if (result.frame_sync_candidate_count != 1 ||
+                result.frame_sync_candidates.size() != 1 ||
+                result.recommended_frame_sync_candidate_index != 0) {
+                std::cerr << "Smoke test failed: direct demod frame-sync candidate view should contain one full candidate for "
+                          << vsat::to_string(modulation) << ".\n";
+                return 1;
+            }
+            const auto& direct_candidate = result.frame_sync_candidates.front();
+            if (direct_candidate.run_index != 0 ||
+                direct_candidate.start_symbol != 0 ||
+                direct_candidate.end_symbol + 1 != result.decided_symbols ||
+                direct_candidate.screened_bit_start != 0 ||
+                direct_candidate.screened_bit_end != result.screened_hard_bits.size() ||
+                direct_candidate.screened_soft_bit_end != result.screened_soft_bit_metrics.size()) {
+                std::cerr << "Smoke test failed: direct demod frame-sync candidate range is inconsistent for "
+                          << vsat::to_string(modulation) << ".\n";
+                return 1;
+            }
+
+            if (result.soft_bit_metrics.size() != result.hard_bits.size() ||
+                result.screened_soft_bit_metrics.size() != result.screened_hard_bits.size()) {
+                std::cerr << "Smoke test failed: direct demod soft bit outputs are inconsistent for "
+                          << vsat::to_string(modulation) << ".\n";
+                return 1;
+            }
+
+            for (std::size_t bit_index = 0; bit_index < result.hard_bits.size(); ++bit_index) {
+                const float metric = result.soft_bit_metrics[bit_index];
+                const int bit = result.hard_bits[bit_index];
+                if ((bit == 1 && metric < -1.0e-4f) || (bit == 0 && metric > 1.0e-4f)) {
+                    std::cerr << "Smoke test failed: direct demod soft bit polarity mismatch for "
+                              << vsat::to_string(modulation) << ".\n";
+                    return 1;
+                }
+            }
+
+            if (result.symbol_confidences.size() != result.decided_symbols ||
+                result.accepted_symbol_mask.size() != result.decided_symbols ||
+                result.mean_symbol_confidence < 0.80 ||
+                result.accepted_symbol_ratio < 0.99) {
+                std::cerr << "Smoke test failed: direct demod symbol confidence outputs are invalid for "
+                          << vsat::to_string(modulation)
+                          << " (mean_symbol_confidence=" << result.mean_symbol_confidence
+                          << ", accepted_symbol_ratio=" << result.accepted_symbol_ratio
+                          << ", decided_symbols=" << result.decided_symbols
+                          << ", accepted_symbols=" << result.accepted_symbols
+                          << ").\n";
+                return 1;
+            }
+
+            if (result.mean_bit_confidence < 0.50) {
+                std::cerr << "Smoke test failed: direct demod bit confidence should stay high for "
+                          << vsat::to_string(modulation) << ".\n";
+                return 1;
+            }
+
+            if (!result.reliable) {
+                std::cerr << "Smoke test failed: direct demod quality gate should pass for "
+                          << vsat::to_string(modulation)
+                          << " (reliable=" << result.reliable
+                          << ", quality_gate=" << result.quality_gate_reason
+                          << ", quality_score=" << result.quality_score
+                          << ", estimated_ber=" << result.estimated_ber
+                          << ").\n";
+                return 1;
+            }
+
+            if (result.estimated_ser < result.estimated_ber || result.estimated_ber > 0.02) {
+                std::cerr << "Smoke test failed: direct demod BER/SER proxy should stay low for "
+                          << vsat::to_string(modulation) << ".\n";
+                return 1;
+            }
+        }
+    }
+
+    {
+        vsat::Demodulator demodulator({256});
+        vsat::SynchronizedIQ synchronized_iq;
+        synchronized_iq.valid = true;
+        synchronized_iq.symbols = {
+            {-0.7071f, -0.7071f},
+            {-0.7071f, 0.7071f},
+            {0.05f, 0.01f},
+            {-0.03f, 0.02f},
+            {0.7071f, -0.7071f},
+            {0.7071f, 0.7071f},
+            {0.03f, -0.02f},
+            {-0.01f, -0.04f},
+        };
+        synchronized_iq.sample_rate_hz = 1.0e6;
+        synchronized_iq.center_frequency_hz = 12.0e9;
+        synchronized_iq.frequency_order_hint = 4;
+        synchronized_iq.frequency_coherence = 0.05;
+        synchronized_iq.timing_metric = 0.02;
+
+        vsat::ParameterEstimate estimate;
+        estimate.snr_db = 1.5;
+
+        vsat::ClassificationResult classification;
+        classification.type = vsat::ModulationType::QPSK;
+        classification.confidence = 0.70;
+
+        const vsat::DemodulationResult result =
+            demodulator.demodulate(synchronized_iq, estimate, classification);
+        if (!result.success) {
+            std::cerr << "Smoke test failed: degraded demodulation should still produce a result.\n";
+            return 1;
+        }
+        if (result.accepted_symbols >= result.decided_symbols ||
+            result.screened_hard_bits.size() >= result.hard_bits.size() ||
+            result.screened_soft_bit_metrics.size() >= result.soft_bit_metrics.size()) {
+            std::cerr << "Smoke test failed: degraded demodulation should reject some symbols.\n";
+            return 1;
+        }
+        if (result.frame_sync_candidate_count != result.accepted_run_count ||
+            result.frame_sync_candidates.empty() ||
+            result.recommended_frame_sync_candidate_index < 0 ||
+            static_cast<std::size_t>(result.recommended_frame_sync_candidate_index) >= result.frame_sync_candidates.size()) {
+            std::cerr << "Smoke test failed: degraded demodulation should expose frame-sync candidate views"
+                      << " (accepted_run_count=" << result.accepted_run_count
+                      << ", frame_sync_candidate_count=" << result.frame_sync_candidate_count
+                      << ", recommended_frame_sync_candidate_index=" << result.recommended_frame_sync_candidate_index
+                      << ", accepted_symbols=" << result.accepted_symbols
+                      << ").\n";
+            return 1;
+        }
+        if (result.soft_bit_metrics.size() != result.hard_bits.size() ||
+            result.screened_soft_bit_metrics.size() != result.screened_hard_bits.size()) {
+            std::cerr << "Smoke test failed: degraded demodulation should expose soft bit metrics.\n";
+            return 1;
+        }
+        if (result.reliable || result.quality_score >= 0.45) {
+            std::cerr << "Smoke test failed: degraded demodulation should fail the quality gate.\n";
+            return 1;
+        }
+        if (result.quality_gate_reason.find("low_score") == std::string::npos &&
+            result.quality_gate_reason.find("high_ber") == std::string::npos &&
+            result.quality_gate_reason.find("high_reject_ratio") == std::string::npos &&
+            result.quality_gate_reason.find("low_symbol_confidence") == std::string::npos &&
+            result.quality_gate_reason.find("low_bit_confidence") == std::string::npos) {
+            std::cerr << "Smoke test failed: degraded demodulation should expose gate reasons.\n";
+            return 1;
+        }
+    }
+
+    struct Case {
+        vsat::ModulationType expected;
+        double offset_hz;
+        double bandwidth_hz;
+        double peak_power_db;
+        std::size_t timing_offset_samples;
+        double frequency_offset_hz;
+        double phase_offset_rad;
+    };
+
+    const Case cases[] = {
+        {vsat::ModulationType::BPSK, -220.0e6, 44.0e6, 13.0, 1, 0.35e6, 0.65},
+        {vsat::ModulationType::QPSK, -110.0e6, 36.0e6, 15.0, 2, -0.40e6, -0.55},
+        {vsat::ModulationType::PSK8, 40.0e6, 30.0e6, 16.0, 3, 0.55e6, 0.35},
+        {vsat::ModulationType::APSK16, 105.0e6, 34.0e6, 18.0, 1, -0.50e6, -0.25},
+        {vsat::ModulationType::APSK32, 170.0e6, 28.0e6, 20.0, 2, 0.85e6, 0.45},
+        {vsat::ModulationType::QAM16, 150.0e6, 32.0e6, 17.0, 2, -0.30e6, -0.40},
+    };
+
+    vsat::AnalyzerPipeline pipeline;
+
+    for (const auto& test_case : cases) {
+        vsat::SyntheticSpectrumConfig config;
+        config.bins = 512;
+        config.sample_rate_hz = 1.0e9;
+        config.center_frequency_hz = 12.0e9;
+        config.noise_floor_db = -68.0;
+        config.noise_jitter_db = 1.2;
+        config.carriers = {{
+            test_case.offset_hz,
+            test_case.bandwidth_hz,
+            test_case.peak_power_db,
+            test_case.expected,
+            384,
+            4,
+            test_case.timing_offset_samples,
+            test_case.frequency_offset_hz,
+            test_case.phase_offset_rad
+        }};
+
+        const vsat::SpectrumFrame frame = vsat::generate_synthetic_spectrum(config);
+        const auto reports = pipeline.analyze(frame);
+
+        if (reports.empty()) {
+            std::cerr << "Smoke test failed: no detections for " << vsat::to_string(test_case.expected) << ".\n";
+            return 1;
+        }
+
+        const auto& report = reports.front();
+        if (!report.constellation_features.has_iq) {
+            std::cerr << "Smoke test failed: IQ features missing for " << vsat::to_string(test_case.expected) << ".\n";
+            return 1;
+        }
+
+        if (report.constellation_features.timing_metric <= 0.0) {
+            std::cerr << "Smoke test failed: timing metric not computed for "
+                      << vsat::to_string(test_case.expected) << ".\n";
+            return 1;
+        }
+
+        if (report.parameters.bandwidth_hz <= 0.0 || report.parameters.snr_db < 4.0) {
+            std::cerr << "Smoke test failed: invalid parameters for " << vsat::to_string(test_case.expected) << ".\n";
+            return 1;
+        }
+
+        if (!report.demodulation.success || report.demodulation.hard_bits.empty()) {
+            std::cerr << "Smoke test failed: real demodulation did not produce bits for "
+                      << vsat::to_string(test_case.expected) << ".\n";
+            return 1;
+        }
+
+        if (report.demodulation.note.find("Placeholder") != std::string::npos) {
+            std::cerr << "Smoke test failed: placeholder demodulation note still present for "
+                      << vsat::to_string(test_case.expected) << ".\n";
+            return 1;
+        }
+
+        const int bits_per_symbol = expected_bits_per_symbol(test_case.expected);
+        if (bits_per_symbol > 0 &&
+            (report.demodulation.hard_bits.size() % static_cast<std::size_t>(bits_per_symbol)) != 0) {
+            std::cerr << "Smoke test failed: demodulated bit count is inconsistent for "
+                      << vsat::to_string(test_case.expected) << ".\n";
+            return 1;
+        }
+
+        if (report.demodulation.bits_per_symbol != bits_per_symbol ||
+            report.demodulation.decided_symbols == 0 ||
+            report.demodulation.symbol_indices.empty()) {
+            std::cerr << "Smoke test failed: demodulation quality fields are incomplete for "
+                      << vsat::to_string(test_case.expected) << ".\n";
+            return 1;
+        }
+
+        if (report.demodulation.mean_symbol_error <= 0.0 ||
+            report.demodulation.evm_rms <= 0.0 ||
+            report.demodulation.mean_decision_margin < 0.0) {
+            std::cerr << "Smoke test failed: demodulation quality metrics are invalid for "
+                      << vsat::to_string(test_case.expected) << ".\n";
+            return 1;
+        }
+
+        if (report.demodulation.estimated_ser < report.demodulation.estimated_ber ||
+            report.demodulation.quality_score <= 0.0 ||
+            report.demodulation.quality_gate_reason.empty()) {
+            std::cerr << "Smoke test failed: demodulation gate outputs are incomplete for "
+                      << vsat::to_string(test_case.expected) << ".\n";
+            return 1;
+        }
+
+        if (report.demodulation.soft_bit_metrics.size() != report.demodulation.hard_bits.size() ||
+            report.demodulation.screened_soft_bit_metrics.size() != report.demodulation.screened_hard_bits.size() ||
+            report.demodulation.mean_bit_confidence < 0.0 ||
+            report.demodulation.mean_bit_confidence > 1.0) {
+            std::cerr << "Smoke test failed: soft bit outputs are inconsistent for "
+                      << vsat::to_string(test_case.expected) << ".\n";
+            return 1;
+        }
+
+        std::size_t run_symbol_sum = 0;
+        std::size_t run_bit_sum = 0;
+        std::size_t max_run_symbols = 0;
+        for (std::size_t run_index = 0; run_index < report.demodulation.accepted_runs.size(); ++run_index) {
+            const auto& run = report.demodulation.accepted_runs[run_index];
+            run_symbol_sum += run.symbol_count;
+            run_bit_sum += run.hard_bits.size();
+            max_run_symbols = std::max(max_run_symbols, run.symbol_count);
+            if (run.symbol_count == 0 ||
+                run.end_symbol < run.start_symbol ||
+                run.hard_bits.size() != run.soft_bit_metrics.size() ||
+                run.mean_symbol_confidence < 0.0 ||
+                run.mean_symbol_confidence > 1.0 ||
+                run.mean_bit_confidence < 0.0 ||
+                run.mean_bit_confidence > 1.0) {
+                std::cerr << "Smoke test failed: accepted run metadata is invalid for "
+                          << vsat::to_string(test_case.expected) << ".\n";
+                return 1;
+            }
+        }
+        if (run_symbol_sum != report.demodulation.accepted_symbols ||
+            run_bit_sum != report.demodulation.screened_hard_bits.size() ||
+            report.demodulation.accepted_run_count != report.demodulation.accepted_runs.size() ||
+            max_run_symbols != report.demodulation.longest_accepted_run_symbols ||
+            report.demodulation.longest_accepted_run_bits < report.demodulation.longest_accepted_run_symbols) {
+            std::cerr << "Smoke test failed: accepted run summary is inconsistent for "
+                      << vsat::to_string(test_case.expected) << ".\n";
+            return 1;
+        }
+        if (!report.demodulation.accepted_runs.empty() &&
+            (report.demodulation.recommended_run_index < 0 ||
+             static_cast<std::size_t>(report.demodulation.recommended_run_index) >= report.demodulation.accepted_runs.size())) {
+            std::cerr << "Smoke test failed: recommended accepted run index is invalid for "
+                      << vsat::to_string(test_case.expected) << ".\n";
+            return 1;
+        }
+
+        if (report.demodulation.frame_sync_candidate_count != report.demodulation.frame_sync_candidates.size() ||
+            report.demodulation.frame_sync_candidate_count != report.demodulation.accepted_run_count) {
+            std::cerr << "Smoke test failed: frame-sync candidate count is inconsistent for "
+                      << vsat::to_string(test_case.expected) << ".\n";
+            return 1;
+        }
+        std::size_t candidate_bit_offset = 0;
+        std::size_t candidate_soft_bit_offset = 0;
+        for (std::size_t candidate_index = 0;
+             candidate_index < report.demodulation.frame_sync_candidates.size();
+             ++candidate_index) {
+            const auto& candidate = report.demodulation.frame_sync_candidates[candidate_index];
+            if (candidate.run_index < 0 ||
+                static_cast<std::size_t>(candidate.run_index) >= report.demodulation.accepted_runs.size()) {
+                std::cerr << "Smoke test failed: frame-sync candidate run index is invalid for "
+                          << vsat::to_string(test_case.expected) << ".\n";
+                return 1;
+            }
+            const auto& run = report.demodulation.accepted_runs[static_cast<std::size_t>(candidate.run_index)];
+            if (candidate.start_symbol != run.start_symbol ||
+                candidate.end_symbol != run.end_symbol ||
+                candidate.symbol_count != run.symbol_count ||
+                candidate.screened_bit_start != candidate_bit_offset ||
+                candidate.screened_soft_bit_start != candidate_soft_bit_offset ||
+                candidate.screened_bit_end < candidate.screened_bit_start ||
+                candidate.screened_soft_bit_end < candidate.screened_soft_bit_start ||
+                candidate.screened_bit_end - candidate.screened_bit_start != run.hard_bits.size() ||
+                candidate.screened_soft_bit_end - candidate.screened_soft_bit_start != run.soft_bit_metrics.size() ||
+                candidate.candidate_score <= 0.0 ||
+                candidate.mean_symbol_confidence < 0.0 ||
+                candidate.mean_symbol_confidence > 1.0 ||
+                candidate.mean_bit_confidence < 0.0 ||
+                candidate.mean_bit_confidence > 1.0) {
+                std::cerr << "Smoke test failed: frame-sync candidate metadata is invalid for "
+                          << vsat::to_string(test_case.expected) << ".\n";
+                return 1;
+            }
+            candidate_bit_offset = candidate.screened_bit_end;
+            candidate_soft_bit_offset = candidate.screened_soft_bit_end;
+        }
+        if (candidate_bit_offset != report.demodulation.screened_hard_bits.size() ||
+            candidate_soft_bit_offset != report.demodulation.screened_soft_bit_metrics.size()) {
+            std::cerr << "Smoke test failed: frame-sync candidate offsets do not cover screened outputs for "
+                      << vsat::to_string(test_case.expected) << ".\n";
+            return 1;
+        }
+        if (!report.demodulation.frame_sync_candidates.empty() &&
+            (report.demodulation.recommended_frame_sync_candidate_index < 0 ||
+             static_cast<std::size_t>(report.demodulation.recommended_frame_sync_candidate_index) >= report.demodulation.frame_sync_candidates.size())) {
+            std::cerr << "Smoke test failed: recommended frame-sync candidate index is invalid for "
+                      << vsat::to_string(test_case.expected) << ".\n";
+            return 1;
+        }
+
+        if (report.demodulation.symbol_confidences.size() != report.demodulation.decided_symbols ||
+            report.demodulation.accepted_symbol_mask.size() != report.demodulation.decided_symbols ||
+            report.demodulation.accepted_symbols + report.demodulation.rejected_symbols != report.demodulation.decided_symbols ||
+            report.demodulation.accepted_symbol_ratio < 0.0 ||
+            report.demodulation.accepted_symbol_ratio > 1.0 ||
+            report.demodulation.mean_symbol_confidence < 0.0 ||
+            report.demodulation.mean_symbol_confidence > 1.0) {
+            std::cerr << "Smoke test failed: symbol screening fields are inconsistent for "
+                      << vsat::to_string(test_case.expected) << ".\n";
+            return 1;
+        }
+
+        if (!report.demodulation.screened_hard_bits.empty() &&
+            bits_per_symbol > 0 &&
+            (report.demodulation.screened_hard_bits.size() % static_cast<std::size_t>(bits_per_symbol)) != 0) {
+            std::cerr << "Smoke test failed: screened bit count is inconsistent for "
+                      << vsat::to_string(test_case.expected) << ".\n";
+            return 1;
+        }
+
+        const double frequency_error_hz =
+            std::abs(report.constellation_features.frequency_offset_hz - test_case.frequency_offset_hz);
+        if (frequency_error_hz > frequency_offset_tolerance_hz(test_case.expected)) {
+            std::cerr << "Smoke test failed: frequency offset estimate error too large for "
+                      << vsat::to_string(test_case.expected)
+                      << " (expected=" << test_case.frequency_offset_hz
+                      << ", estimated=" << report.constellation_features.frequency_offset_hz
+                      << ", coherence=" << report.constellation_features.frequency_coherence
+                      << ").\n";
+            return 1;
+        }
+
+        if (report.classification.type != test_case.expected) {
+            std::cerr << "Smoke test failed: expected " << vsat::to_string(test_case.expected)
+                      << " but got " << vsat::to_string(report.classification.type)
+                      << " (frequency_offset_hz=" << report.constellation_features.frequency_offset_hz
+                      << ", frequency_coherence=" << report.constellation_features.frequency_coherence
+                      << " (timing_phase=" << report.constellation_features.timing_phase
+                      << ", phase_order_hint=" << report.constellation_features.phase_order_hint
+                      << ", amplitude_std=" << report.constellation_features.amplitude_std
+                      << ", amplitude_peak_count=" << report.constellation_features.amplitude_peak_count
+                      << ", phase_bin_count=" << report.constellation_features.phase_bin_count
+                      << ", radial_bin_count=" << report.constellation_features.radial_bin_count
+                      << ", mse_bpsk=" << report.constellation_features.mse_bpsk
+                      << ", mse_qpsk=" << report.constellation_features.mse_qpsk
+                      << ", mse_8psk=" << report.constellation_features.mse_8psk
+                      << ", mse_16apsk=" << report.constellation_features.mse_16apsk
+                      << ", mse_32apsk=" << report.constellation_features.mse_32apsk
+                      << ", mse_16qam=" << report.constellation_features.mse_16qam
+                      << ", mse_64qam=" << report.constellation_features.mse_64qam
+                      << ").\n";
+            return 1;
+        }
+
+        if (!report.protocol.success ||
+            report.protocol.family != expected_protocol_family(test_case.expected) ||
+            report.protocol.protocol_name.empty() ||
+            report.protocol.parser_name.empty() ||
+            !report.protocol.handoff.valid ||
+            report.protocol.handoff.bit_count == 0 ||
+            report.protocol.signal_matches.empty() ||
+            report.protocol.recommended_signal_match_index < 0 ||
+            report.protocol.recommended_waveform_candidate_index < -1 ||
+            report.protocol.recommended_decode_plan_index < -1 ||
+            report.protocol.summary_fields.empty() ||
+            report.protocol.parsed_fields.empty()) {
+            std::cerr << "Smoke test failed: protocol parsing outputs are incomplete for "
+                      << vsat::to_string(test_case.expected)
+                      << " (family=" << vsat::to_string(report.protocol.family)
+                      << ", name=" << report.protocol.protocol_name
+                      << ", parser=" << report.protocol.parser_name
+                      << ", handoff_valid=" << report.protocol.handoff.valid
+                      << ", handoff_bits=" << report.protocol.handoff.bit_count
+                      << ", signal_matches=" << report.protocol.signal_matches.size()
+                      << ", recommended_signal_match_index=" << report.protocol.recommended_signal_match_index
+                      << ", waveform_candidates=" << report.protocol.waveform_candidates.size()
+                      << ", recommended_waveform_candidate_index=" << report.protocol.recommended_waveform_candidate_index
+                      << ", decode_plans=" << report.protocol.decode_plans.size()
+                      << ", recommended_decode_plan_index=" << report.protocol.recommended_decode_plan_index
+                      << ", summary_fields=" << report.protocol.summary_fields.size()
+                      << ", parsed_fields=" << report.protocol.parsed_fields.size()
+                      << ").\n";
+            return 1;
+        }
+
+        if (report.protocol.handoff.candidate_index >= 0 &&
+            static_cast<std::size_t>(report.protocol.handoff.candidate_index) >=
+                report.demodulation.frame_sync_candidates.size()) {
+            std::cerr << "Smoke test failed: protocol handoff candidate index is invalid for "
+                      << vsat::to_string(test_case.expected) << ".\n";
+            return 1;
+        }
+        if (static_cast<std::size_t>(report.protocol.recommended_signal_match_index) >=
+            report.protocol.signal_matches.size()) {
+            std::cerr << "Smoke test failed: protocol signal match index is invalid for "
+                      << vsat::to_string(test_case.expected) << ".\n";
+            return 1;
+        }
+        if (!report.protocol.waveform_candidates.empty() &&
+            static_cast<std::size_t>(report.protocol.recommended_waveform_candidate_index) >=
+                report.protocol.waveform_candidates.size()) {
+            std::cerr << "Smoke test failed: protocol waveform candidate index is invalid for "
+                      << vsat::to_string(test_case.expected) << ".\n";
+            return 1;
+        }
+        if (!report.protocol.decode_plans.empty() &&
+            static_cast<std::size_t>(report.protocol.recommended_decode_plan_index) >=
+                report.protocol.decode_plans.size()) {
+            std::cerr << "Smoke test failed: protocol decode plan index is invalid for "
+                      << vsat::to_string(test_case.expected) << ".\n";
+            return 1;
+        }
+        if (!report.frame_sync.matches.empty() &&
+            (report.frame_sync.recommended_match_index < 0 ||
+             static_cast<std::size_t>(report.frame_sync.recommended_match_index) >=
+                 report.frame_sync.matches.size())) {
+            std::cerr << "Smoke test failed: frame sync match index is invalid for "
+                      << vsat::to_string(test_case.expected) << ".\n";
+            return 1;
+        }
+    }
+
+    {
+        const std::vector<vsat::FrameTargetReports> frames = {
+            {0, 0.000000, {
+                make_scan_report(12.0000e9, 0.80e6, 10.0, vsat::ModulationType::BPSK),
+                make_scan_report(12.0012e9, 0.70e6, 9.0, vsat::ModulationType::BPSK)
+            }},
+            {1, 0.000050, {
+                make_scan_report(12.0005e9, 0.85e6, 11.0, vsat::ModulationType::BPSK)
+            }},
+            {2, 0.000100, {
+                make_scan_report(12.0003e9, 0.78e6, 10.5, vsat::ModulationType::BPSK)
+            }}
+        };
+
+        const vsat::ScanMergeResult merged = vsat::merge_scan_detections(frames);
+        if (merged.merged_frames.size() != 3) {
+            std::cerr << "Smoke test failed: scan merge did not preserve frame count.\n";
+            return 1;
+        }
+        if (merged.merged_frames.front().reports.size() != 1) {
+            std::cerr << "Smoke test failed: within-frame merge did not collapse adjacent detections.\n";
+            return 1;
+        }
+        if (merged.tracks.size() != 1) {
+            std::cerr << "Smoke test failed: cross-frame merge did not produce one stable track.\n";
+            return 1;
+        }
+        if (merged.tracks.front().hit_count != 3 ||
+            merged.tracks.front().modulation_type != vsat::ModulationType::BPSK) {
+            std::cerr << "Smoke test failed: merged track summary is inconsistent.\n";
+            return 1;
+        }
+    }
+
+    {
+        vsat::SyntheticSpectrumConfig config;
+        config.bins = 512;
+        config.sample_rate_hz = 1.0e9;
+        config.center_frequency_hz = 12.0e9;
+        config.noise_floor_db = -68.0;
+        config.noise_jitter_db = 1.2;
+        config.carriers = {{
+            -180.0e6,
+            48.0e6,
+            16.0,
+            vsat::ModulationType::BPSK,
+            256,
+            4,
+            1,
+            0.35e6,
+            0.65
+        }};
+
+        const vsat::SpectrumFrame synthetic_frame = vsat::generate_synthetic_spectrum(config);
+        const auto& iq_samples = synthetic_frame.iq_slices.front().samples;
+
+        const std::filesystem::path temp_path =
+            std::filesystem::current_path() / "build" / "smoke_iq_f32le.bin";
+        std::filesystem::create_directories(temp_path.parent_path());
+        {
+            std::ofstream output(temp_path, std::ios::binary);
+            if (!output) {
+                std::cerr << "Smoke test failed: could not create temporary IQ file.\n";
+                return 1;
+            }
+
+            for (const auto& sample : iq_samples) {
+                const float i = sample.real();
+                const float q = sample.imag();
+                output.write(reinterpret_cast<const char*>(&i), sizeof(float));
+                output.write(reinterpret_cast<const char*>(&q), sizeof(float));
+            }
+        }
+
+        const vsat::IQSlice loaded_slice = vsat::load_iq_f32le_file({
+            temp_path.string(),
+            synthetic_frame.iq_slices.front().sample_rate_hz,
+            synthetic_frame.iq_slices.front().center_frequency_hz,
+            synthetic_frame.iq_slices.front().samples_per_symbol,
+            0
+        });
+        const vsat::SpectrumFrame loaded_frame = vsat::build_spectrum_frame_from_iq(
+            loaded_slice,
+            vsat::SpectrumBuildConfig{512, 128, true});
+        const auto loaded_reports = pipeline.analyze(loaded_frame);
+        const auto scan_frames = vsat::build_spectrum_frames_from_iq(
+            loaded_slice,
+            vsat::SpectrumBuildConfig{512, 128, false});
+        std::vector<vsat::FrameTargetReports> scan_frame_reports;
+
+        std::filesystem::remove(temp_path);
+
+        if (loaded_reports.empty()) {
+            std::cerr << "Smoke test failed: IQ file input path produced no detections for BPSK.\n";
+            return 1;
+        }
+
+        if (loaded_reports.front().classification.type != vsat::ModulationType::BPSK) {
+            std::cerr << "Smoke test failed: IQ file input path expected BPSK but got "
+                      << vsat::to_string(loaded_reports.front().classification.type)
+                      << " (snr_db=" << loaded_reports.front().parameters.snr_db
+                      << ", frequency_offset_hz=" << loaded_reports.front().constellation_features.frequency_offset_hz
+                      << ", timing_phase=" << loaded_reports.front().constellation_features.timing_phase
+                      << ", phase_order_hint=" << loaded_reports.front().constellation_features.phase_order_hint
+                      << ", amplitude_std=" << loaded_reports.front().constellation_features.amplitude_std
+                      << ", amplitude_peak_count=" << loaded_reports.front().constellation_features.amplitude_peak_count
+                      << ", mse_bpsk=" << loaded_reports.front().constellation_features.mse_bpsk
+                      << ", mse_qpsk=" << loaded_reports.front().constellation_features.mse_qpsk
+                      << ").\n";
+            return 1;
+        }
+
+        if (!loaded_reports.front().demodulation.success ||
+            loaded_reports.front().demodulation.hard_bits.empty()) {
+            std::cerr << "Smoke test failed: float32 IQ file path did not produce demodulated bits.\n";
+            return 1;
+        }
+
+        if (loaded_reports.front().demodulation.decided_symbols == 0 ||
+            loaded_reports.front().demodulation.evm_rms <= 0.0) {
+            std::cerr << "Smoke test failed: float32 IQ file path did not produce demodulation metrics.\n";
+            return 1;
+        }
+
+        if (loaded_reports.front().demodulation.quality_score <= 0.0 ||
+            loaded_reports.front().demodulation.quality_gate_reason.empty()) {
+            std::cerr << "Smoke test failed: float32 IQ file path did not produce quality gate outputs.\n";
+            return 1;
+        }
+
+        if (loaded_reports.front().demodulation.soft_bit_metrics.size() !=
+                loaded_reports.front().demodulation.hard_bits.size() ||
+            loaded_reports.front().demodulation.screened_soft_bit_metrics.size() !=
+                loaded_reports.front().demodulation.screened_hard_bits.size()) {
+            std::cerr << "Smoke test failed: float32 IQ file path did not produce soft bit outputs.\n";
+            return 1;
+        }
+
+        if (loaded_reports.front().demodulation.symbol_confidences.size() !=
+                loaded_reports.front().demodulation.decided_symbols ||
+            loaded_reports.front().demodulation.accepted_symbol_mask.size() !=
+                loaded_reports.front().demodulation.decided_symbols) {
+            std::cerr << "Smoke test failed: float32 IQ file path did not produce symbol screening metadata.\n";
+            return 1;
+        }
+
+        if (loaded_reports.front().demodulation.accepted_run_count !=
+            loaded_reports.front().demodulation.accepted_runs.size()) {
+            std::cerr << "Smoke test failed: float32 IQ file path did not produce accepted run metadata.\n";
+            return 1;
+        }
+        if (loaded_reports.front().demodulation.frame_sync_candidate_count !=
+            loaded_reports.front().demodulation.frame_sync_candidates.size()) {
+            std::cerr << "Smoke test failed: float32 IQ file path did not produce frame-sync candidate metadata.\n";
+            return 1;
+        }
+        if (!loaded_reports.front().protocol.success ||
+            loaded_reports.front().protocol.family == vsat::ProtocolFamily::Unknown ||
+            !loaded_reports.front().protocol.handoff.valid ||
+            loaded_reports.front().protocol.signal_matches.empty()) {
+            std::cerr << "Smoke test failed: float32 IQ file path did not produce a valid protocol handoff.\n";
+            return 1;
+        }
+
+        bool scan_detected_bpsk = false;
+        for (std::size_t frame_index = 0; frame_index < scan_frames.size(); ++frame_index) {
+            const auto& scan_frame = scan_frames[frame_index];
+            const auto reports = pipeline.analyze(scan_frame);
+            if (!reports.empty() &&
+                reports.front().classification.type == vsat::ModulationType::BPSK) {
+                scan_detected_bpsk = true;
+            }
+            scan_frame_reports.push_back({frame_index, scan_frame.timestamp_s, reports});
+        }
+
+        if (!scan_detected_bpsk) {
+            std::cerr << "Smoke test failed: sliding spectrum scan did not recover BPSK from float32 IQ.\n";
+            return 1;
+        }
+
+        const vsat::ScanMergeResult merged_scan = vsat::merge_scan_detections(scan_frame_reports);
+        if (merged_scan.tracks.empty()) {
+            std::cerr << "Smoke test failed: scan merge did not produce any stable track from float32 IQ.\n";
+            return 1;
+        }
+    }
+
+    {
+        vsat::SyntheticSpectrumConfig config;
+        config.bins = 512;
+        config.sample_rate_hz = 1.0e9;
+        config.center_frequency_hz = 12.0e9;
+        config.noise_floor_db = -68.0;
+        config.noise_jitter_db = 1.2;
+        config.carriers = {{
+            90.0e6,
+            36.0e6,
+            17.0,
+            vsat::ModulationType::QAM16,
+            256,
+            4,
+            2,
+            -0.30e6,
+            -0.40
+        }};
+
+        const vsat::SpectrumFrame synthetic_frame = vsat::generate_synthetic_spectrum(config);
+        const auto& iq_samples = synthetic_frame.iq_slices.front().samples;
+
+        const std::filesystem::path temp_path =
+            std::filesystem::current_path() / "build" / "smoke_iq_i16le.bin";
+        std::filesystem::create_directories(temp_path.parent_path());
+        {
+            std::ofstream output(temp_path, std::ios::binary);
+            if (!output) {
+                std::cerr << "Smoke test failed: could not create temporary int16 IQ file.\n";
+                return 1;
+            }
+
+            for (const auto& sample : iq_samples) {
+                const float clamped_i = std::max(-1.0f, std::min(0.9999695f, sample.real()));
+                const float clamped_q = std::max(-1.0f, std::min(0.9999695f, sample.imag()));
+                const std::int16_t i = static_cast<std::int16_t>(clamped_i * 32768.0f);
+                const std::int16_t q = static_cast<std::int16_t>(clamped_q * 32768.0f);
+                output.write(reinterpret_cast<const char*>(&i), sizeof(std::int16_t));
+                output.write(reinterpret_cast<const char*>(&q), sizeof(std::int16_t));
+            }
+        }
+
+        const vsat::IQSlice loaded_slice = vsat::load_iq_i16le_file({
+            temp_path.string(),
+            synthetic_frame.iq_slices.front().sample_rate_hz,
+            synthetic_frame.iq_slices.front().center_frequency_hz,
+            synthetic_frame.iq_slices.front().samples_per_symbol,
+            0
+        });
+        const vsat::SpectrumFrame loaded_frame = vsat::build_spectrum_frame_from_iq(
+            loaded_slice,
+            vsat::SpectrumBuildConfig{512, 128, true});
+        const auto reports = pipeline.analyze(loaded_frame);
+
+        std::filesystem::remove(temp_path);
+
+        if (reports.empty()) {
+            std::cerr << "Smoke test failed: int16 IQ file input path produced no detections for QAM16.\n";
+            return 1;
+        }
+
+        if (reports.front().classification.type != vsat::ModulationType::QAM16) {
+            std::cerr << "Smoke test failed: int16 IQ file input path expected 16QAM but got "
+                      << vsat::to_string(reports.front().classification.type)
+                      << " (snr_db=" << reports.front().parameters.snr_db
+                      << ", frequency_offset_hz=" << reports.front().constellation_features.frequency_offset_hz
+                      << ", timing_phase=" << reports.front().constellation_features.timing_phase
+                      << ", phase_order_hint=" << reports.front().constellation_features.phase_order_hint
+                      << ", amplitude_std=" << reports.front().constellation_features.amplitude_std
+                      << ", amplitude_peak_count=" << reports.front().constellation_features.amplitude_peak_count
+                      << ", radial_bin_count=" << reports.front().constellation_features.radial_bin_count
+                      << ", mse_16qam=" << reports.front().constellation_features.mse_16qam
+                      << ", mse_64qam=" << reports.front().constellation_features.mse_64qam
+                      << ").\n";
+            return 1;
+        }
+
+        if (!reports.front().demodulation.success || reports.front().demodulation.hard_bits.empty()) {
+            std::cerr << "Smoke test failed: int16 IQ file path did not produce demodulated bits.\n";
+            return 1;
+        }
+
+        if (reports.front().demodulation.decided_symbols == 0 ||
+            reports.front().demodulation.evm_rms <= 0.0) {
+            std::cerr << "Smoke test failed: int16 IQ file path did not produce demodulation metrics.\n";
+            return 1;
+        }
+
+        if (reports.front().demodulation.quality_score <= 0.0 ||
+            reports.front().demodulation.quality_gate_reason.empty()) {
+            std::cerr << "Smoke test failed: int16 IQ file path did not produce quality gate outputs.\n";
+            return 1;
+        }
+
+        if (reports.front().demodulation.soft_bit_metrics.size() !=
+                reports.front().demodulation.hard_bits.size() ||
+            reports.front().demodulation.screened_soft_bit_metrics.size() !=
+                reports.front().demodulation.screened_hard_bits.size()) {
+            std::cerr << "Smoke test failed: int16 IQ file path did not produce soft bit outputs.\n";
+            return 1;
+        }
+
+        if (reports.front().demodulation.symbol_confidences.size() !=
+                reports.front().demodulation.decided_symbols ||
+            reports.front().demodulation.accepted_symbol_mask.size() !=
+                reports.front().demodulation.decided_symbols) {
+            std::cerr << "Smoke test failed: int16 IQ file path did not produce symbol screening metadata.\n";
+            return 1;
+        }
+
+        if (reports.front().demodulation.accepted_run_count !=
+            reports.front().demodulation.accepted_runs.size()) {
+            std::cerr << "Smoke test failed: int16 IQ file path did not produce accepted run metadata.\n";
+            return 1;
+        }
+        if (reports.front().demodulation.frame_sync_candidate_count !=
+            reports.front().demodulation.frame_sync_candidates.size()) {
+            std::cerr << "Smoke test failed: int16 IQ file path did not produce frame-sync candidate metadata.\n";
+            return 1;
+        }
+        if (!reports.front().protocol.success ||
+            reports.front().protocol.family == vsat::ProtocolFamily::Unknown ||
+            !reports.front().protocol.handoff.valid ||
+            reports.front().protocol.signal_matches.empty()) {
+            std::cerr << "Smoke test failed: int16 IQ file path did not produce a valid protocol handoff.\n";
+            return 1;
+        }
+    }
+
+    std::cout << "Smoke test passed for BPSK/QPSK/8PSK/16APSK/32APSK/16QAM cases.\n";
+    return 0;
+}
