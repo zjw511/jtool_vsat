@@ -87,6 +87,106 @@ std::string join_segments(const std::vector<std::string>& segments) {
     return out;
 }
 
+const SortBucketType deep_decoded_bucket = SortBucketType::DeepDecoded;
+
+bool truthy_flag(const std::string& value) {
+    if (value.empty()) {
+        return false;
+    }
+    std::string normalized;
+    normalized.reserve(value.size());
+    for (char ch : value) {
+        normalized.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(ch))));
+    }
+    return normalized == "true" || normalized == "ready" || normalized == "yes" ||
+           normalized == "1" || normalized == "ok" || normalized == "on" ||
+           normalized == "complete" || normalized == "done";
+}
+
+std::string deep_decode_stage_value(const TargetReport& report) {
+    const std::string stage = field_value(report.frame_parse.fields, "deep_decode_stage");
+    if (!stage.empty()) {
+        return stage;
+    }
+    return field_value(report.frame_parse.fields, "deep_decode_status");
+}
+
+std::string deep_decode_context(const TargetReport& report) {
+    std::vector<std::string> segments;
+    auto append = [&](const char* key, const std::string& value) {
+        if (!value.empty()) {
+            segments.push_back(std::string(key) + "=" + value);
+        }
+    };
+    append("deep_decode_stage", field_value(report.frame_parse.fields, "deep_decode_stage"));
+    append("deep_decode_status", field_value(report.frame_parse.fields, "deep_decode_status"));
+    append("deep_decode_scope", field_value(report.frame_parse.fields, "deep_decode_scope"));
+    const std::string plugin_ready = field_value(report.frame_parse.fields, "plugin_decode_ready");
+    if (!plugin_ready.empty()) {
+        segments.push_back("plugin_decode_ready=" +
+                           std::string(truthy_flag(plugin_ready) ? "true" : plugin_ready));
+    }
+    const std::string contract_ready = field_value(report.frame_parse.fields, "l4_contract_ready");
+    if (!contract_ready.empty()) {
+        segments.push_back("l4_contract_ready=" +
+                           std::string(truthy_flag(contract_ready) ? "true" : contract_ready));
+    }
+    if (segments.empty()) {
+        return "";
+    }
+    std::ostringstream stream;
+    for (std::size_t i = 0; i < segments.size(); ++i) {
+        if (i > 0) {
+            stream << ", ";
+        }
+        stream << segments[i];
+    }
+    return stream.str();
+}
+
+std::string deep_decode_parse_stage_label(const TargetReport& report, bool is_public) {
+    const std::string stage = deep_decode_stage_value(report);
+    if (!stage.empty()) {
+        return stage;
+    }
+    if (truthy_flag(field_value(report.frame_parse.fields, "plugin_decode_ready"))) {
+        return "PluginDecoded";
+    }
+    if (truthy_flag(field_value(report.frame_parse.fields, "l4_contract_ready"))) {
+        return "DeepDecoded";
+    }
+    return is_public ? "DeepDecoded" : "PluginDecoded";
+}
+
+bool has_deep_decode_indicator(const TargetReport& report) {
+    if (truthy_flag(field_value(report.frame_parse.fields, "plugin_decode_ready")) ||
+        truthy_flag(field_value(report.frame_parse.fields, "l4_contract_ready"))) {
+        return true;
+    }
+    if (!deep_decode_stage_value(report).empty() &&
+        field_value(report.frame_parse.fields, "plugin_decode_ready").empty() &&
+        field_value(report.frame_parse.fields, "l4_contract_ready").empty()) {
+        return true;
+    }
+    return false;
+}
+
+void append_deep_decode_label_segments(std::vector<std::string>& parts,
+                                       const TargetReport& report) {
+    const std::string stage_segment = tokenized(deep_decode_stage_value(report));
+    if (!stage_segment.empty()) {
+        parts.push_back(stage_segment);
+    }
+    const std::string status_token = tokenized(field_value(report.frame_parse.fields, "deep_decode_status"));
+    if (!status_token.empty() && status_token != stage_segment) {
+        parts.push_back(status_token);
+    }
+    const std::string scope_token = tokenized(field_value(report.frame_parse.fields, "deep_decode_scope"));
+    if (!scope_token.empty()) {
+        parts.push_back(scope_token);
+    }
+}
+
 const FrameSyncMatch* find_frame_sync_match(const TargetReport& report, DecodePathType path) {
     for (const auto& match : report.frame_sync.matches) {
         if (match.decode_path == path) {
@@ -137,6 +237,7 @@ std::string ais_message_label_hint(const TargetReport& report) {
     if (!navigation_status.empty()) {
         parts.push_back(navigation_status);
     }
+    append_deep_decode_label_segments(parts, report);
     const std::string label = join_segments(parts);
     return label.empty() ? "AIS" : label;
 }
@@ -167,7 +268,12 @@ std::string ais_message_rationale(const TargetReport& report) {
     if (!destination.empty()) {
         stream << ", destination=" << destination;
     }
-    stream << ".";
+    const std::string deep_context = deep_decode_context(report);
+    if (!deep_context.empty()) {
+        stream << ". Deep decode context: " << deep_context << ".";
+    } else {
+        stream << ".";
+    }
     return stream.str();
 }
 
@@ -198,6 +304,7 @@ std::string ccsds_transfer_label_hint(const TargetReport& report) {
     if (!sequence.empty()) {
         parts.push_back("SEQ" + sequence);
     }
+    append_deep_decode_label_segments(parts, report);
     const std::string label = join_segments(parts);
     return label.empty() ? "CCSDS" : label;
 }
@@ -220,7 +327,13 @@ std::string ccsds_transfer_rationale(const TargetReport& report) {
            << ", sequence_count=" << (sequence.empty() ? "Unknown" : sequence)
            << ", packet_zone=" << (packet_zone.empty() ? "Unknown" : packet_zone)
            << ", payload_framing=" << (payload_framing.empty() ? "Unknown" : payload_framing)
-           << ".";
+           ;
+    const std::string deep_context = deep_decode_context(report);
+    if (!deep_context.empty()) {
+        stream << ". Deep decode context: " << deep_context << ".";
+    } else {
+        stream << ".";
+    }
     return stream.str();
 }
 
@@ -255,6 +368,7 @@ std::string dvb_stream_label_hint(const TargetReport& report) {
             parts.push_back(tokenized(match->handoff_profile));
         }
     }
+    append_deep_decode_label_segments(parts, report);
     const std::string label = join_segments(parts);
     return label.empty() ? "DVB" : label;
 }
@@ -280,7 +394,12 @@ std::string dvb_stream_rationale(const TargetReport& report) {
         stream << ", handoff_profile=" << (match->handoff_profile.empty() ? "none" : match->handoff_profile)
                << ", payload_bits=" << match->payload_bit_length;
     }
-    stream << ".";
+    const std::string deep_context = deep_decode_context(report);
+    if (!deep_context.empty()) {
+        stream << ". Deep decode context: " << deep_context << ".";
+    } else {
+        stream << ".";
+    }
     return stream.str();
 }
 
@@ -534,16 +653,19 @@ std::string decode_specific_label(const TargetReport& report) {
         const std::string plugin_family = tokenized(field_value(report.frame_parse.fields, "plugin_family"));
         const std::string plugin_key = tokenized(field_value(report.frame_parse.fields, "plugin_key"));
         const std::string system = tokenized(best_signal_name(report));
+        std::vector<std::string> parts = {"PLUGIN"};
         if (!system.empty() && !plugin_family.empty()) {
-            return "PLUGIN_" + system + "_" + plugin_family;
+            parts.push_back(system);
+            parts.push_back(plugin_family);
+        } else if (!plugin_key.empty()) {
+            parts.push_back(plugin_key);
+        } else if (!plugin_family.empty()) {
+            parts.push_back(plugin_family);
+        } else {
+            parts.push_back("ENTRY");
         }
-        if (!plugin_key.empty()) {
-            return "PLUGIN_" + plugin_key;
-        }
-        if (!plugin_family.empty()) {
-            return "PLUGIN_" + plugin_family;
-        }
-        return "PLUGIN_ENTRY";
+        append_deep_decode_label_segments(parts, report);
+        return join_segments(parts);
     }
 
     if (path == DecodePathType::DVBS2BasebandFrame) {
@@ -778,7 +900,13 @@ std::string plugin_rationale(const TargetReport& report) {
            << (family.empty() ? "Unknown" : family)
            << ", key=" << key
            << ", stage=" << (stage.empty() ? "Unknown" : stage)
-           << ".";
+           ;
+    const std::string deep_context = deep_decode_context(report);
+    if (!deep_context.empty()) {
+        stream << " Deep decode context: " << deep_context << ".";
+    } else {
+        stream << ".";
+    }
     return stream.str();
 }
 
@@ -829,6 +957,9 @@ SortedSignalResult ResultSorter::classify(const TargetReport& report) const {
         is_public_standard_path(report.frame_parse.path) ||
         is_public_standard_path(selected_decode_path);
     const bool plugin_ready = decoder_plugin_ready(report);
+    const bool deep_decode_ready = has_deep_decode_indicator(report);
+    const std::string deep_parse_stage =
+        deep_decode_parse_stage_label(report, result.public_standard);
 
     const double signal_confidence = best_signal_confidence(report);
     const double sync_confidence = best_frame_sync_confidence(report);
@@ -852,16 +983,30 @@ SortedSignalResult ResultSorter::classify(const TargetReport& report) const {
 
     if (report.frame_parse.success) {
         result.success = true;
-        result.bucket = SortBucketType::ParsedFrame;
-        result.priority = result.public_standard ? 5 : 4;
-        result.parse_stage = (!result.public_standard && plugin_ready) ? "PluginReady" : "FrameParsed";
-        confidence += result.public_standard ? 0.22 : 0.16;
-        result.note =
-            result.public_standard
-                ? "Target reached structured frame parsing on a public-standard path."
-                : (plugin_ready
-                       ? "Target reached structured proprietary parsing and is ready for decoder plugin execution."
-                       : "Target reached structured parsing on a heuristic or proprietary path.");
+        if (deep_decode_ready) {
+            result.bucket = deep_decoded_bucket;
+            result.priority = result.public_standard ? 6 : 5;
+            result.parse_stage = deep_parse_stage;
+            confidence += result.public_standard ? 0.30 : 0.24;
+            result.note = result.public_standard
+                              ? "Target reached deep decode completion on a public-standard path."
+                              : "Target reached deep decode completion inside a private plugin-managed path.";
+            const std::string deep_context = deep_decode_context(report);
+            if (!deep_context.empty()) {
+                result.note += " Deep decode context: " + deep_context + ".";
+            }
+        } else {
+            result.bucket = SortBucketType::ParsedFrame;
+            result.priority = result.public_standard ? 5 : 4;
+            result.parse_stage = (!result.public_standard && plugin_ready) ? "PluginReady" : "FrameParsed";
+            confidence += result.public_standard ? 0.22 : 0.16;
+            result.note =
+                result.public_standard
+                    ? "Target reached structured frame parsing on a public-standard path."
+                    : (plugin_ready
+                           ? "Target reached structured proprietary parsing and is ready for decoder plugin execution."
+                           : "Target reached structured parsing on a heuristic or proprietary path.");
+        }
     } else if (report.frame_sync.ready_for_decode) {
         result.success = true;
         result.bucket = SortBucketType::FrameSynchronized;

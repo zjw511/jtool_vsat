@@ -68,6 +68,7 @@ enum class FrameSyncStrategyType {
 
 enum class SortBucketType {
     Unknown,
+    DeepDecoded,
     ParsedFrame,
     FrameSynchronized,
     ProtocolMatched,
@@ -505,6 +506,8 @@ inline const char* to_string(FrameSyncStrategyType type) {
 
 inline const char* to_string(SortBucketType type) {
     switch (type) {
+    case SortBucketType::DeepDecoded:
+        return "DeepDecoded";
     case SortBucketType::ParsedFrame:
         return "ParsedFrame";
     case SortBucketType::FrameSynchronized:

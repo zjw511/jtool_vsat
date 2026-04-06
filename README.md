@@ -1,4 +1,4 @@
-# VSAT_Next
+﻿# VSAT_Next
 
 面向卫星 / VSAT / 非协作通信信号的 C++ 工程原型。当前重点不是只做目录或计划，而是持续把链路从“检测与识别”推进到“可分选、可同步、可解析出结构化结果”。
 
@@ -71,21 +71,42 @@
 8. `SORT_BUCKET_SUMMARY`
 9. `SORT_GROUP_SUMMARY`
 
+## 当前覆盖状态（L4）
+
+当前 catalog 内的所有 decode path 都已经统一推进到 `L4` 语义，但这里的 `L4` 明确分两类：
+
+1. 公开标准链路
+   已进入更深一层的 payload/body/table 解析或 handoff，例如：
+   `DVB BBFRAME payload / TS / PSI`
+   `CCSDS packet body / APID route`
+   `TT&C command burst decomposition`
+   `AIS message body`
+   `COSPAS burst fragment words`
+   `GNSS observables / nav-bit handoff`
+2. 私有、军规、厂商封闭链路
+   已进入统一的 plugin-decode contract，就绪字段包括 `decoder_plugin_family / key / stage / contract`、`payload_fragment_preview_hex`、`service_domain_hint`、`access_pattern_hint`、`plugin_decode_ready`。这类路径的 `L4` 含义是“已可稳定交给专用插件继续深解”，不是虚构完整 payload 语义。
+
+当前分选层也已同步提升：
+
+1. `SORTED_TARGET` 会把满足深解条件的目标提升到 `DeepDecoded`。
+2. `TARGET_FRAME_FIELD` 会输出统一的 `deep_decode_stage / deep_decode_scope / deep_decode_contract / l4_contract_ready`。
+3. 私有链路还会同时保留 `PluginEntry / PluginPrimed / PluginReady` 语义，便于业务侧区分“已识别”和“已具备插件执行条件”。
+
 ## 当前边界
 
 当前工程已经不是“只有调制识别”，但也还没有做到“所有卫星信号全部完整解码”。
 
 当前已做到的层级：
 
-1. 公开标准中的一部分链路已进入真实帧同步和首层字段解析。
-2. 部分私有体制已能稳定分选到 provider / family / decode-path。
-3. `GNSS` 和 `LEO broadband` 已有真实入口字段，不再只是 catalog 命中。
+1. 所有已纳入家族都已至少到 `L4` 语义。
+2. 公开标准中的一部分链路已进入真实帧同步和更深结构字段解析。
+3. 私有体制已能稳定分选到 provider / family / decode-path，并进入统一 plugin contract。
 
 当前已完成的总收口项：
 
-1. `DVB-S2/S2X` 已进入 `BBFRAME payload / TS/GSE` 入口层。
-2. `CCSDS` 已进入 `APID / payload zone / packet body preview / FEC handoff` 层。
-3. `GNSS` 已进入 `PRN / code-phase / Doppler / tracking / nav-bit` fine-capture 层。
+1. `DVB-S2/S2X` 已进入 `BBFRAME payload / TS / PSI/GSE` 入口层。
+2. `CCSDS` 已进入 `APID / payload zone / packet body preview / route handoff` 层。
+3. `GNSS` 已进入 `PRN / code-phase / Doppler / tracking / nav-bit / observables` fine-capture 层。
 4. `LEO OFDM` 已进入 `pilot / signaling / frame-entry / plugin handoff` 层。
 5. 非公开标准路径已统一输出 `decoder_plugin_*` 字段，具备稳定插件入口。
 

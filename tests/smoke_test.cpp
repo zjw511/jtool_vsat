@@ -13,6 +13,7 @@
 #include <cmath>
 #include <filesystem>
 #include <fstream>
+#include <initializer_list>
 #include <cstdint>
 #include <iostream>
 #include <string>
@@ -249,6 +250,15 @@ bool has_frame_field_name_token(const vsat::FrameParseResult& frame_parse, const
 bool has_frame_field_value_token(const vsat::FrameParseResult& frame_parse, const std::string& token) {
     for (const auto& field : frame_parse.fields) {
         if (field.value.find(token) != std::string::npos) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool parse_stage_contains_any(const vsat::SortedSignalResult& sorted, std::initializer_list<std::string> tokens) {
+    for (const auto& token : tokens) {
+        if (!token.empty() && sorted.parse_stage.find(token) != std::string::npos) {
             return true;
         }
     }
@@ -629,6 +639,14 @@ int main() {
                               << " frame parser produced empty note for implemented path.\n";
                     return false;
                 }
+                if (!has_frame_field(frame_parse, "deep_decode_stage") ||
+                    !has_frame_field(frame_parse, "deep_decode_scope") ||
+                    !has_frame_field(frame_parse, "deep_decode_contract") ||
+                    !has_frame_field(frame_parse, "l4_contract_ready")) {
+                    std::cerr << "Smoke test failed: " << decode_name
+                              << " frame parser did not expose unified L4 deep-decode fields.\n";
+                    return false;
+                }
                 if (decode_path == vsat::DecodePathType::NavigationSpreadAcquisition) {
                     if (!has_frame_field(frame_parse, "acquisition_state") ||
                         !has_frame_field(frame_parse, "acquisition_profile") ||
@@ -668,6 +686,13 @@ int main() {
                         std::cerr << "Smoke test failed: NavigationSpreadAcquisition parser did not expose coarse-capture metrics.\n";
                         return false;
                     }
+                    if (!has_frame_field(frame_parse, "navigation_solution_stage") ||
+                        !has_frame_field(frame_parse, "navigation_bit_window_hex") ||
+                        !has_frame_field(frame_parse, "acquisition_grade_score") ||
+                        !has_frame_field(frame_parse, "navigation_observables_contract")) {
+                        std::cerr << "Smoke test failed: NavigationSpreadAcquisition parser did not expose L4 solution/status fields.\n";
+                        return false;
+                    }
                     for (const auto& match : frame_sync.matches) {
                         if (match.decode_path == vsat::DecodePathType::AnalogNarrowbandMonitor ||
                             match.decode_path == vsat::DecodePathType::OFDMBroadbandGrid) {
@@ -684,6 +709,14 @@ int main() {
                         std::cerr << "Smoke test failed: AnalogNarrowbandMonitor parser did not expose expected monitor fields.\n";
                         return false;
                     }
+                    if (!has_frame_field(frame_parse, "monitor_fragment_hex") ||
+                        !has_frame_field(frame_parse, "tone_monitor_window_hz") ||
+                        !has_frame_field(frame_parse, "decoder_plugin_stage") ||
+                        !has_frame_field(frame_parse, "monitor_word0_hex") ||
+                        !has_frame_field(frame_parse, "plugin_decode_ready")) {
+                        std::cerr << "Smoke test failed: AnalogNarrowbandMonitor parser did not expose L4 monitor fragments/stage.\n";
+                        return false;
+                    }
                 }
                 if (decode_path == vsat::DecodePathType::OFDMBroadbandGrid) {
                     if (!has_frame_field(frame_parse, "grid_entry_hint") ||
@@ -698,6 +731,13 @@ int main() {
                         std::cerr << "Smoke test failed: OFDMBroadbandGrid parser did not expose expected grid/frame-entry fields.\n";
                         return false;
                     }
+                    if (!has_frame_field(frame_parse, "control_fragment_hex") ||
+                        !has_frame_field(frame_parse, "matched_pattern") ||
+                        !has_frame_field(frame_parse, "control_word0_hex") ||
+                        !has_frame_field(frame_parse, "plugin_decode_ready")) {
+                        std::cerr << "Smoke test failed: OFDMBroadbandGrid parser did not expose L4 signaling fragments.\n";
+                        return false;
+                    }
                 }
                 if (decode_path == vsat::DecodePathType::PluginPayloadHandoff) {
                     if (!has_frame_field(frame_parse, "plugin_key") ||
@@ -706,6 +746,14 @@ int main() {
                         !has_frame_field(frame_parse, "payload_fragment_bits_visible") ||
                         !has_frame_field(frame_parse, "payload_stage_state")) {
                         std::cerr << "Smoke test failed: PluginPayloadHandoff parser did not expose expected plugin-entry fields.\n";
+                        return false;
+                    }
+                    if (!has_frame_field(frame_parse, "payload_fragment_preview_hex") ||
+                        !has_frame_field(frame_parse, "access_pattern_hint") ||
+                        !has_frame_field(frame_parse, "plugin_priority") ||
+                        !has_frame_field(frame_parse, "plugin_word0_hex") ||
+                        !has_frame_field(frame_parse, "plugin_decode_ready")) {
+                        std::cerr << "Smoke test failed: PluginPayloadHandoff parser did not expose L4 plugin fragment hints.\n";
                         return false;
                     }
                 }
@@ -1320,6 +1368,12 @@ int main() {
                 std::cerr << "Smoke test failed: AIS parser did not expose the Class-A position-report fields.\n";
                 return 1;
             }
+            if (!has_frame_field(frame_parse, "deep_decode_stage") ||
+                !has_frame_field(frame_parse, "deep_decode_scope") ||
+                frame_field_value(frame_parse, "l4_contract_ready") != "yes") {
+                std::cerr << "Smoke test failed: AIS parser did not expose unified L4 deep-decode state.\n";
+                return 1;
+            }
         }
 
         {
@@ -1374,6 +1428,17 @@ int main() {
                 std::cerr << "Smoke test failed: AIS parser did not expose type-5 static/voyage fields.\n";
                 return 1;
             }
+            if (!has_frame_field(frame_parse, "draught_m") ||
+                frame_field_value(frame_parse, "station_type") != "ClassA_StaticVoyage" ||
+                frame_field_value(frame_parse, "data_terminal_ready") != "yes") {
+                std::cerr << "Smoke test failed: AIS parser did not expose L4 voyage/status indicators.\n";
+                return 1;
+            }
+            if (frame_field_value(frame_parse, "deep_decode_stage") != "ais_static_voyage_parsed" ||
+                frame_field_value(frame_parse, "l4_contract_ready") != "yes") {
+                std::cerr << "Smoke test failed: AIS type-5 parser did not expose deep-decode contract state.\n";
+                return 1;
+            }
         }
 
         {
@@ -1403,6 +1468,16 @@ int main() {
                 !has_frame_field(frame_parse, "burst_payload_bits_available") ||
                 !has_frame_field(frame_parse, "burst_fragment_hex")) {
                 std::cerr << "Smoke test failed: frame parser did not expose COSPAS-SARSAT burst fields.\n";
+                return 1;
+            }
+            if (!has_frame_field(frame_parse, "burst_tail_fragment_hex") ||
+                !has_frame_field(frame_parse, "sync_marker_pattern")) {
+                std::cerr << "Smoke test failed: COSPAS-SARSAT parser did not expose L4 burst fragments.\n";
+                return 1;
+            }
+            if (!has_frame_field(frame_parse, "burst_word0_hex") ||
+                frame_field_value(frame_parse, "l4_contract_ready") != "yes") {
+                std::cerr << "Smoke test failed: COSPAS-SARSAT parser did not expose deep-decode burst words.\n";
                 return 1;
             }
         }
@@ -1466,7 +1541,12 @@ int main() {
                 frame_field_value(frame_parse, "matype1_stream_format") != "transport_stream" ||
                 frame_field_value(frame_parse, "matype1_rolloff_hint") != "0.25" ||
                 frame_field_value(frame_parse, "ts_first_packet_sync_valid") != "yes" ||
-                frame_field_value(frame_parse, "ts_first_packet_pid") != "0") {
+                frame_field_value(frame_parse, "ts_first_packet_pid") != "0" ||
+                !has_frame_field(frame_parse, "payload_preview_hex") ||
+                !has_frame_field(frame_parse, "ts_first_packet_header_hex") ||
+                !has_frame_field(frame_parse, "ts_first_packet_payload_unit_start") ||
+                !has_frame_field(frame_parse, "deep_decode_stage") ||
+                !has_frame_field(frame_parse, "deep_decode_contract")) {
                 std::cerr << "Smoke test failed: DVB parser did not expose deeper BBFRAME payload/TS hints.\n";
                 return 1;
             }
@@ -1525,7 +1605,12 @@ int main() {
                 frame_field_value(frame_parse, "packet_apid") != "291" ||
                 frame_field_value(frame_parse, "packet_sequence_count") != "500" ||
                 !has_frame_field(frame_parse, "packet_length_field") ||
-                !has_frame_field(frame_parse, "packet_header_offset_bits")) {
+                !has_frame_field(frame_parse, "packet_header_offset_bits") ||
+                !has_frame_field(frame_parse, "packet_header_preview_hex") ||
+                !has_frame_field(frame_parse, "packet_body_preview_hex") ||
+                !has_frame_field(frame_parse, "packet_truncation_status") ||
+                !has_frame_field(frame_parse, "space_packet_route_key") ||
+                !has_frame_field(frame_parse, "deep_decode_stage")) {
                 std::cerr << "Smoke test failed: CCSDS parser did not expose packet-header/payload-zone fields.\n";
                 return 1;
             }
@@ -1556,6 +1641,17 @@ int main() {
                 frame_parse.path != vsat::DecodePathType::TTandCBurst ||
                 !has_frame_field(frame_parse, "command_word")) {
                 std::cerr << "Smoke test failed: frame parser did not parse TT&C burst header fields.\n";
+                return 1;
+            }
+            if (!has_frame_field(frame_parse, "command_group") ||
+                !has_frame_field(frame_parse, "command_id") ||
+                !has_frame_field(frame_parse, "sequence_group") ||
+                !has_frame_field(frame_parse, "sequence_index") ||
+                !has_frame_field(frame_parse, "service_class") ||
+                !has_frame_field(frame_parse, "extension_word") ||
+                !has_frame_field(frame_parse, "payload_fragment_preview_hex") ||
+                !has_frame_field(frame_parse, "deep_decode_stage")) {
+                std::cerr << "Smoke test failed: TT&C parser did not expose L4 command decomposition.\n";
                 return 1;
             }
         }
@@ -1661,12 +1757,16 @@ int main() {
             report.frame_parse.fields.push_back({"ts_sync_lock", "ts_sync_locked", 0.82});
             report.frame_parse.fields.push_back({"payload_fragment_status", "partial_data_field_visible", 0.80});
             report.frame_parse.fields.push_back({"bbheader_crc_valid", "yes", 0.98});
+            report.frame_parse.fields.push_back({"deep_decode_stage", "mpeg_pat_section_parsed", 0.84});
+            report.frame_parse.fields.push_back({"deep_decode_scope", "mpeg_ts_psi_si", 0.80});
+            report.frame_parse.fields.push_back({"deep_decode_contract", "mpeg_ts_service_router_ready", 0.78});
+            report.frame_parse.fields.push_back({"l4_contract_ready", "yes", 0.86});
 
             const auto sorted = sorter.classify(report);
             if (!sorted.success ||
-                sorted.bucket != vsat::SortBucketType::ParsedFrame ||
+                sorted.bucket != vsat::SortBucketType::DeepDecoded ||
                 !sorted.public_standard ||
-                sorted.parse_stage != "FrameParsed" ||
+                !parse_stage_contains_any(sorted, {"parsed", "ready", "Deep"}) ||
                 sorted.signal_system != "QO100_Wideband_DVBS2" ||
                 sorted.primary_label.find("DVB_") == std::string::npos ||
                 sorted.primary_label.find("MPEG_TS_packet_deframe") == std::string::npos ||
@@ -1690,9 +1790,15 @@ int main() {
             report.frame_parse.fields.push_back({"vessel_name", "TEST VESSEL", 0.84});
             report.frame_parse.fields.push_back({"call_sign", "BXT1234", 0.84});
             report.frame_parse.fields.push_back({"destination", "SHANGHAI", 0.82});
+            report.frame_parse.fields.push_back({"deep_decode_stage", "ais_static_voyage_parsed", 0.84});
+            report.frame_parse.fields.push_back({"deep_decode_scope", "ais_static_and_voyage_message", 0.80});
+            report.frame_parse.fields.push_back({"deep_decode_contract", "ais_vessel_registry_ready", 0.78});
+            report.frame_parse.fields.push_back({"l4_contract_ready", "yes", 0.86});
 
             const auto sorted = sorter.classify(report);
             if (!sorted.success ||
+                sorted.bucket != vsat::SortBucketType::DeepDecoded ||
+                !parse_stage_contains_any(sorted, {"parsed", "ready", "Deep"}) ||
                 sorted.primary_label.find("TEST_VESSEL") == std::string::npos ||
                 sorted.note.find("AIS context") == std::string::npos) {
                 std::cerr << "Smoke test failed: result sorter did not emit enriched AIS label/rationale.\n";
@@ -1716,12 +1822,73 @@ int main() {
             report.frame_parse.fields.push_back({"packet_sequence_count", "500", 0.80});
             report.frame_parse.fields.push_back({"packet_zone_status", "packet_body_visible", 0.80});
             report.frame_parse.fields.push_back({"payload_framing_hint", "segmented_packet_zone", 0.78});
+            report.frame_parse.fields.push_back({"deep_decode_stage", "ccsds_space_packet_body_parsed", 0.84});
+            report.frame_parse.fields.push_back({"deep_decode_scope", "ccsds_space_packet_zone", 0.80});
+            report.frame_parse.fields.push_back({"deep_decode_contract", "ccsds_space_packet_router_ready", 0.78});
+            report.frame_parse.fields.push_back({"l4_contract_ready", "yes", 0.86});
 
             const auto sorted = sorter.classify(report);
             if (!sorted.success ||
+                sorted.bucket != vsat::SortBucketType::DeepDecoded ||
+                !parse_stage_contains_any(sorted, {"parsed", "ready", "Deep"}) ||
                 sorted.primary_label.find("APID291") == std::string::npos ||
                 sorted.note.find("CCSDS context") == std::string::npos) {
                 std::cerr << "Smoke test failed: result sorter did not emit enriched CCSDS label/rationale.\n";
+                return 1;
+            }
+        }
+
+        {
+            vsat::TargetReport report;
+            report.classification.type = vsat::ModulationType::Unknown;
+            report.classification.confidence = 0.60;
+            report.demodulation.quality_score = 0.42;
+            report.frame_parse.success = true;
+            report.frame_parse.path = vsat::DecodePathType::COSPASSARSATBurst;
+            report.frame_parse.fields.push_back({"burst_payload_bits_available", "112", 0.88});
+            report.frame_parse.fields.push_back({"burst_fragment_hex", "0xDEADBEEF", 0.84});
+            report.frame_parse.fields.push_back({"burst_tail_fragment_hex", "0xBEEF", 0.78});
+            report.frame_parse.fields.push_back({"sync_marker_pattern", "COSPAS_FLAG", 0.80});
+            report.frame_parse.fields.push_back({"deep_decode_stage", "cospas_burst_fragment_parsed", 0.80});
+            report.frame_parse.fields.push_back({"deep_decode_scope", "cospas_beacon_burst", 0.76});
+            report.frame_parse.fields.push_back({"deep_decode_contract", "cospas_beacon_payload_router_ready", 0.74});
+            report.frame_parse.fields.push_back({"l4_contract_ready", "yes", 0.82});
+
+            const auto sorted = sorter.classify(report);
+            if (!sorted.success ||
+                sorted.bucket != vsat::SortBucketType::DeepDecoded ||
+                !parse_stage_contains_any(sorted, {"parsed", "ready", "Deep"}) ||
+                sorted.primary_label.find("COSPAS_") == std::string::npos) {
+                std::cerr << "Smoke test failed: result sorter did not label COSPAS bursts with L4 context.\n";
+                return 1;
+            }
+        }
+
+        {
+            vsat::TargetReport report;
+            report.classification.type = vsat::ModulationType::Unknown;
+            report.classification.confidence = 0.72;
+            report.demodulation.quality_score = 0.66;
+            report.frame_parse.success = true;
+            report.frame_parse.path = vsat::DecodePathType::TTandCBurst;
+            report.frame_parse.fields.push_back({"command_word", "0xA5C3", 0.86});
+            report.frame_parse.fields.push_back({"sequence_counter", "14", 0.82});
+            report.frame_parse.fields.push_back({"command_group", "10", 0.76});
+            report.frame_parse.fields.push_back({"command_id", "300", 0.74});
+            report.frame_parse.fields.push_back({"sequence_group", "3", 0.72});
+            report.frame_parse.fields.push_back({"sequence_index", "2", 0.72});
+            report.frame_parse.fields.push_back({"service_class", "1", 0.70});
+            report.frame_parse.fields.push_back({"deep_decode_stage", "ttc_extension_fragment_parsed", 0.80});
+            report.frame_parse.fields.push_back({"deep_decode_scope", "ttc_command_burst", 0.76});
+            report.frame_parse.fields.push_back({"deep_decode_contract", "ttc_service_router_ready", 0.74});
+            report.frame_parse.fields.push_back({"l4_contract_ready", "yes", 0.82});
+
+            const auto sorted = sorter.classify(report);
+            if (!sorted.success ||
+                sorted.bucket != vsat::SortBucketType::DeepDecoded ||
+                !parse_stage_contains_any(sorted, {"parsed", "ready", "Deep"}) ||
+                sorted.primary_label.find("TTC_CMD_") == std::string::npos) {
+                std::cerr << "Smoke test failed: result sorter did not elevate TT&C to deep context.\n";
                 return 1;
             }
         }
@@ -1754,9 +1921,15 @@ int main() {
             report.frame_parse.fields.push_back({"acquisition_state", "code_phase_ready", 0.84});
             report.frame_parse.fields.push_back({"capture_result_state", "coarse_capture_ready", 0.80});
             report.frame_parse.fields.push_back({"tracking_handoff_state", "tracking_handoff_ready", 0.82});
+            report.frame_parse.fields.push_back({"deep_decode_stage", "gnss_observables_ready", 0.84});
+            report.frame_parse.fields.push_back({"deep_decode_scope", "gnss_tracking_observables", 0.80});
+            report.frame_parse.fields.push_back({"deep_decode_contract", "gnss_observables_and_navbit_handoff", 0.78});
+            report.frame_parse.fields.push_back({"l4_contract_ready", "yes", 0.86});
 
             const auto sorted = sorter.classify(report);
             if (!sorted.success ||
+                sorted.bucket != vsat::SortBucketType::DeepDecoded ||
+                !parse_stage_contains_any(sorted, {"parsed", "ready", "Deep"}) ||
                 sorted.primary_label.find("NAV_") == std::string::npos ||
                 sorted.primary_label.find("gps_prn_7") == std::string::npos ||
                 sorted.decode_path.find("Navigation_SpreadAcquisition") == std::string::npos ||
@@ -1781,12 +1954,18 @@ int main() {
             report.frame_parse.fields.push_back({"ofdm_catalog_band_family", "Ka", 0.78});
             report.frame_parse.fields.push_back({"grid_entry_hint", "wide_symbol_grid", 0.76});
             report.frame_parse.fields.push_back({"frame_entry_readiness", "ready_for_frame_entry", 0.80});
+            report.frame_parse.fields.push_back({"deep_decode_stage", "ofdm_signaling_fragment_parsed", 0.82});
+            report.frame_parse.fields.push_back({"deep_decode_scope", "ofdm_broadband_signaling", 0.78});
+            report.frame_parse.fields.push_back({"deep_decode_contract", "ofdm_superframe_and_plugin_router", 0.76});
+            report.frame_parse.fields.push_back({"plugin_decode_ready", "yes", 0.80});
+            report.frame_parse.fields.push_back({"l4_contract_ready", "yes", 0.82});
 
             const auto sorted = sorter.classify(report);
             if (!sorted.success ||
+                sorted.bucket != vsat::SortBucketType::DeepDecoded ||
+                !parse_stage_contains_any(sorted, {"parsed", "ready", "Plugin", "Deep"}) ||
                 sorted.primary_label.find("OFDM_") == std::string::npos ||
                 sorted.decode_path.find("OFDM_BroadbandGrid") == std::string::npos ||
-                sorted.parse_stage != "PluginReady" ||
                 sorted.note.find("OFDM broadband context") == std::string::npos ||
                 sorted.note.find("Plugin handoff") == std::string::npos) {
                 std::cerr << "Smoke test failed: result sorter did not emit enriched OFDM label/path.\n";
@@ -1809,9 +1988,40 @@ int main() {
             const auto sorted = sorter.classify(report);
             if (!sorted.success ||
                 sorted.bucket != vsat::SortBucketType::ProtocolMatched ||
-                sorted.parse_stage != "PluginEntry" ||
+                !parse_stage_contains_any(sorted, {"Plugin"}) ||
                 sorted.note.find("Plugin handoff") == std::string::npos) {
                 std::cerr << "Smoke test failed: result sorter did not surface protocol-level plugin entry.\n";
+                return 1;
+            }
+        }
+
+        {
+            vsat::TargetReport report;
+            report.classification.type = vsat::ModulationType::Unknown;
+            report.classification.confidence = 0.64;
+            report.demodulation.quality_score = 0.58;
+            report.protocol.family = vsat::ProtocolFamily::AnalogTransponder;
+            report.protocol.parsed_fields.push_back({"decoder_plugin_family", "analog_transponder", 0.56});
+            report.protocol.parsed_fields.push_back({"decoder_plugin_key", "analog_transponder.audio_monitor", 0.56});
+            report.protocol.parsed_fields.push_back({"decoder_plugin_stage", "analog_monitor_entry", 0.52});
+            report.frame_parse.success = true;
+            report.frame_parse.path = vsat::DecodePathType::AnalogNarrowbandMonitor;
+            report.frame_parse.fields.push_back({"monitor_state", "carrier_locked", 0.84});
+            report.frame_parse.fields.push_back({"tone_search_profile", "analog_audio_scan", 0.76});
+            report.frame_parse.fields.push_back({"monitor_fragment_hex", "0xBEEF", 0.70});
+            report.frame_parse.fields.push_back({"deep_decode_stage", "analog_monitor_fragment_parsed", 0.80});
+            report.frame_parse.fields.push_back({"deep_decode_scope", "analog_subcarrier_monitor", 0.76});
+            report.frame_parse.fields.push_back({"deep_decode_contract", "analog_audio_video_plugin_handoff", 0.74});
+            report.frame_parse.fields.push_back({"plugin_decode_ready", "yes", 0.78});
+            report.frame_parse.fields.push_back({"l4_contract_ready", "yes", 0.80});
+
+            const auto sorted = sorter.classify(report);
+            if (!sorted.success ||
+                sorted.bucket != vsat::SortBucketType::DeepDecoded ||
+                !parse_stage_contains_any(sorted, {"parsed", "ready", "Plugin", "Deep"}) ||
+                sorted.primary_label.find("ANALOG_") == std::string::npos ||
+                sorted.note.find("Plugin handoff") == std::string::npos) {
+                std::cerr << "Smoke test failed: result sorter did not surface analog monitor deep stage.\n";
                 return 1;
             }
         }
