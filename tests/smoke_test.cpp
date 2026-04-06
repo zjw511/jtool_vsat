@@ -554,6 +554,45 @@ std::vector<int> build_ais_message5_bits(
     return message;
 }
 
+std::vector<int> build_ais_message4_11_bits(
+    unsigned message_type,
+    unsigned repeat_indicator,
+    unsigned mmsi,
+    unsigned utc_year,
+    unsigned utc_month,
+    unsigned utc_day,
+    unsigned utc_hour,
+    unsigned utc_minute,
+    unsigned utc_second,
+    unsigned position_accuracy,
+    int longitude_raw,
+    int latitude_raw,
+    unsigned epfd_type,
+    unsigned raim,
+    unsigned radio_status) {
+    std::vector<int> message;
+    append_bits(message, bits_from_u32(message_type, 6));
+    append_bits(message, bits_from_u32(repeat_indicator, 2));
+    append_bits(message, bits_from_u32(mmsi, 30));
+    append_bits(message, bits_from_u32(utc_year, 14));
+    append_bits(message, bits_from_u32(utc_month, 4));
+    append_bits(message, bits_from_u32(utc_day, 5));
+    append_bits(message, bits_from_u32(utc_hour, 5));
+    append_bits(message, bits_from_u32(utc_minute, 6));
+    append_bits(message, bits_from_u32(utc_second, 6));
+    append_bits(message, bits_from_u32(position_accuracy, 1));
+    append_bits(message, bits_from_signed(longitude_raw, 28));
+    append_bits(message, bits_from_signed(latitude_raw, 27));
+    append_bits(message, bits_from_u32(epfd_type, 4));
+    append_bits(message, bits_from_u32(0, 10));
+    append_bits(message, bits_from_u32(raim, 1));
+    append_bits(message, bits_from_u32(radio_status, 19));
+    if (message.size() < 168) {
+        message.resize(168, 0);
+    }
+    return message;
+}
+
 std::vector<int> build_ais_message18_bits(
     unsigned repeat_indicator,
     unsigned mmsi,
@@ -1708,6 +1747,63 @@ int main() {
                 !has_frame_field(frame_parse, "deep_decode_scope") ||
                 frame_field_value(frame_parse, "l4_contract_ready") != "yes") {
                 std::cerr << "Smoke test failed: AIS parser did not expose unified L4 deep-decode state.\n";
+                return 1;
+            }
+        }
+
+        {
+            std::vector<int> bits = {0, 1, 1, 0};
+            append_bits(bits, alternating_bits(24, 0));
+            append_bits(bits, bits_from_u32(0x7E, 8));
+            append_bits(
+                bits,
+                build_ais_message4_11_bits(
+                    4,
+                    0,
+                    123456789U,
+                    2026,
+                    4,
+                    6,
+                    13,
+                    45,
+                    27,
+                    1,
+                    73812000,
+                    22476000,
+                    1,
+                    1,
+                    0x15555));
+            const auto report = make_frame_sync_target(
+                bits,
+                vsat::DecodePathType::AISGMSK,
+                vsat::FrameSyncStrategyType::BurstPreambleCorrelation,
+                168);
+            const auto frame_sync = synchronizer.synchronize(report);
+            if (!frame_sync.ready_for_decode ||
+                frame_sync.matches.empty() ||
+                frame_sync.matches.front().bit_offset != 4 ||
+                frame_sync.matches.front().decode_path != vsat::DecodePathType::AISGMSK) {
+                std::cerr << "Smoke test failed: frame synchronizer did not match AIS type-4 preamble/flag.\n";
+                return 1;
+            }
+            auto parsed_report = report;
+            parsed_report.frame_sync = frame_sync;
+            const auto frame_parse = frame_parser.parse(parsed_report);
+            if (!frame_parse.success ||
+                frame_field_value(frame_parse, "message_profile") != "Base_Station_Report" ||
+                frame_field_value(frame_parse, "base_station_report_kind") != "base_station_report" ||
+                frame_field_value(frame_parse, "station_type") != "BaseStation_UTCReport" ||
+                frame_field_value(frame_parse, "utc_year") != "2026" ||
+                frame_field_value(frame_parse, "utc_month") != "4" ||
+                frame_field_value(frame_parse, "utc_day") != "6" ||
+                frame_field_value(frame_parse, "utc_hour") != "13" ||
+                frame_field_value(frame_parse, "utc_minute") != "45" ||
+                frame_field_value(frame_parse, "utc_second") != "27" ||
+                frame_field_value(frame_parse, "utc_datetime_status") != "utc_datetime_visible" ||
+                frame_field_value(frame_parse, "position_tuple_ready") != "yes" ||
+                frame_field_value(frame_parse, "epfd_type_hint") != "GPS" ||
+                frame_field_value(frame_parse, "deep_decode_stage") != "ais_base_station_report_parsed") {
+                std::cerr << "Smoke test failed: AIS type-4 parser did not expose base-station UTC/position fields.\n";
                 return 1;
             }
         }
@@ -3043,6 +3139,57 @@ int main() {
                 !has_final_field(final_decode, "message_type") ||
                 final_field_value(final_decode, "deep_decode_stage") != "ais_static_voyage_parsed") {
                 std::cerr << "Smoke test failed: final decoder did not materialize AIS deep result.\n";
+                return 1;
+            }
+        }
+
+        {
+            vsat::TargetReport report;
+            report.classification.type = vsat::ModulationType::BPSK;
+            report.classification.confidence = 0.83;
+            report.demodulation.quality_score = 0.80;
+            report.protocol.family = vsat::ProtocolFamily::GenericSatcom;
+            report.frame_parse.success = true;
+            report.frame_parse.path = vsat::DecodePathType::AISGMSK;
+            report.frame_parse.fields.push_back({"message_profile", "Base_Station_Report", 0.84});
+            report.frame_parse.fields.push_back({"message_type", "4", 0.92});
+            report.frame_parse.fields.push_back({"mmsi", "123456789", 0.90});
+            report.frame_parse.fields.push_back({"base_station_report_kind", "base_station_report", 0.82});
+            report.frame_parse.fields.push_back({"station_type", "BaseStation_UTCReport", 0.84});
+            report.frame_parse.fields.push_back({"utc_year", "2026", 0.82});
+            report.frame_parse.fields.push_back({"utc_month", "4", 0.80});
+            report.frame_parse.fields.push_back({"utc_day", "6", 0.80});
+            report.frame_parse.fields.push_back({"utc_hour", "13", 0.80});
+            report.frame_parse.fields.push_back({"utc_minute", "45", 0.80});
+            report.frame_parse.fields.push_back({"utc_second", "27", 0.80});
+            report.frame_parse.fields.push_back({"utc_datetime_status", "utc_datetime_visible", 0.78});
+            report.frame_parse.fields.push_back({"utc_datetime_ready", "yes", 0.78});
+            report.frame_parse.fields.push_back({"position_accuracy", "1", 0.80});
+            report.frame_parse.fields.push_back({"longitude_deg", "123.020000", 0.82});
+            report.frame_parse.fields.push_back({"latitude_deg", "37.460000", 0.82});
+            report.frame_parse.fields.push_back({"position_tuple_ready", "yes", 0.80});
+            report.frame_parse.fields.push_back({"epfd_type", "1", 0.76});
+            report.frame_parse.fields.push_back({"epfd_type_hint", "GPS", 0.74});
+            report.frame_parse.fields.push_back({"raim_flag", "1", 0.72});
+            report.frame_parse.fields.push_back({"deep_decode_stage", "ais_base_station_report_parsed", 0.84});
+            report.frame_parse.fields.push_back({"deep_decode_scope", "ais_base_station_time_position_message", 0.80});
+            report.frame_parse.fields.push_back({"deep_decode_contract", "ais_base_station_time_position_ready", 0.78});
+            report.frame_parse.fields.push_back({"l4_contract_ready", "yes", 0.86});
+            report.sorted = sorter.classify(report);
+
+            const auto final_decode = final_decoder.decode(report);
+            if (!final_decode.success ||
+                !final_decode.terminal ||
+                final_decode.result_type != "AIS_Message" ||
+                final_decode.route_key != "MMSI_123456789_MSG_4" ||
+                final_field_value(final_decode, "base_station_report_kind") != "base_station_report" ||
+                final_field_value(final_decode, "station_type") != "BaseStation_UTCReport" ||
+                final_field_value(final_decode, "utc_year") != "2026" ||
+                final_field_value(final_decode, "utc_minute") != "45" ||
+                final_field_value(final_decode, "utc_datetime_ready") != "yes" ||
+                final_field_value(final_decode, "epfd_type_hint") != "GPS" ||
+                final_field_value(final_decode, "final_terminal_reason") != "ais_base_station_time_position_ready") {
+                std::cerr << "Smoke test failed: final decoder did not materialize AIS base-station result.\n";
                 return 1;
             }
         }

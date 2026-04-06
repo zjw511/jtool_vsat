@@ -562,10 +562,14 @@ std::string read_ais_sixbit_text(
 
 std::string ais_message_profile(unsigned message_type) {
     switch (message_type) {
+    case 4:
+        return "Base_Station_Report";
     case 1:
     case 2:
     case 3:
         return "ClassA_Position_Report";
+    case 11:
+        return "UTC_Date_Response";
     case 5:
         return "Static_and_Voyage_Data";
     case 18:
@@ -766,6 +770,10 @@ std::string ais_static_part_name(unsigned part_number) {
 
 std::string ais_station_type_for_message(unsigned message_type, unsigned part_number) {
     switch (message_type) {
+    case 4:
+        return "BaseStation_UTCReport";
+    case 11:
+        return "BaseStation_UTCResponse";
     case 18:
         return "ClassB_Position";
     case 19:
@@ -1498,6 +1506,94 @@ FrameParseResult parse_ais(const TargetReport& report, const FrameSyncMatch& mat
             result.payload_bit_offset = message_start + 168;
             result.payload_bit_length = available_bits(bits, result.payload_bit_offset);
             result.note = "Parsed AIS message header and Class-A position-report fields after preamble/flag synchronization.";
+        } else if ((message_type == 4U || message_type == 11U) && message_available_bits >= 168U) {
+            unsigned utc_year = 0;
+            unsigned utc_month = 0;
+            unsigned utc_day = 0;
+            unsigned utc_hour = 0;
+            unsigned utc_minute = 0;
+            unsigned utc_second = 0;
+            unsigned position_accuracy = 0;
+            int longitude_raw = 0;
+            int latitude_raw = 0;
+            unsigned epfd_type = 0;
+            unsigned raim = 0;
+            unsigned radio_status = 0;
+            if (read_bits(bits, message_start + 38U, 14, utc_year) &&
+                read_bits(bits, message_start + 52U, 4, utc_month) &&
+                read_bits(bits, message_start + 56U, 5, utc_day) &&
+                read_bits(bits, message_start + 61U, 5, utc_hour) &&
+                read_bits(bits, message_start + 66U, 6, utc_minute) &&
+                read_bits(bits, message_start + 72U, 6, utc_second) &&
+                read_bits(bits, message_start + 78U, 1, position_accuracy) &&
+                read_signed_bits(bits, message_start + 79U, 28, longitude_raw) &&
+                read_signed_bits(bits, message_start + 107U, 27, latitude_raw) &&
+                read_bits(bits, message_start + 134U, 4, epfd_type) &&
+                read_bits(bits, message_start + 148U, 1, raim) &&
+                read_bits(bits, message_start + 149U, 19, radio_status)) {
+                const bool longitude_valid = std::abs(longitude_raw) <= 108600000;
+                const bool latitude_valid = std::abs(latitude_raw) <= 54600000;
+                const bool time_visible =
+                    utc_year > 0U &&
+                    utc_month >= 1U && utc_month <= 12U &&
+                    utc_day >= 1U && utc_day <= 31U &&
+                    utc_hour <= 23U &&
+                    utc_minute <= 59U &&
+                    utc_second <= 59U;
+                result.fields.push_back(make_field(
+                    "base_station_report_kind",
+                    message_type == 4U ? "base_station_report" : "utc_date_response",
+                    0.82));
+                result.fields.push_back(make_field(
+                    "station_type",
+                    ais_station_type_for_message(message_type, 0U),
+                    0.84));
+                result.fields.push_back(make_field("utc_year", std::to_string(utc_year), 0.82));
+                result.fields.push_back(make_field("utc_month", std::to_string(utc_month), 0.80));
+                result.fields.push_back(make_field("utc_day", std::to_string(utc_day), 0.80));
+                result.fields.push_back(make_field("utc_hour", std::to_string(utc_hour), 0.80));
+                result.fields.push_back(make_field("utc_minute", std::to_string(utc_minute), 0.80));
+                result.fields.push_back(make_field("utc_second", std::to_string(utc_second), 0.80));
+                result.fields.push_back(make_field(
+                    "utc_datetime_status",
+                    time_visible ? "utc_datetime_visible" : "utc_datetime_partial_or_invalid",
+                    time_visible ? 0.78 : 0.56));
+                result.fields.push_back(make_field("position_accuracy", std::to_string(position_accuracy), 0.80));
+                result.fields.push_back(make_field(
+                    "longitude_deg",
+                    longitude_valid ? format_decimal(static_cast<double>(longitude_raw) / 600000.0, 6) : "not_available",
+                    longitude_valid ? 0.82 : 0.48));
+                result.fields.push_back(make_field(
+                    "latitude_deg",
+                    latitude_valid ? format_decimal(static_cast<double>(latitude_raw) / 600000.0, 6) : "not_available",
+                    latitude_valid ? 0.82 : 0.48));
+                result.fields.push_back(make_field("epfd_type", std::to_string(epfd_type), 0.76));
+                result.fields.push_back(make_field("epfd_type_hint", ais_epfd_name(epfd_type), 0.74));
+                result.fields.push_back(make_field("raim_flag", std::to_string(raim), 0.72));
+                result.fields.push_back(make_field("radio_status", format_hex(radio_status, 5), 0.72));
+                result.fields.push_back(make_field(
+                    "position_status",
+                    longitude_valid && latitude_valid ? "position_valid" : "position_not_available",
+                    longitude_valid && latitude_valid ? 0.80 : 0.50));
+                result.fields.push_back(make_field(
+                    "position_tuple_ready",
+                    yes_no(longitude_valid && latitude_valid),
+                    longitude_valid && latitude_valid ? 0.80 : 0.46));
+                result.fields.push_back(make_field(
+                    "utc_datetime_ready",
+                    yes_no(time_visible),
+                    time_visible ? 0.78 : 0.52));
+            }
+            append_deep_decode_fields(
+                result,
+                "ais_base_station_report_parsed",
+                "ais_base_station_time_position_message",
+                "ais_base_station_time_position_ready",
+                true,
+                0.82);
+            result.payload_bit_offset = message_start + 168U;
+            result.payload_bit_length = available_bits(bits, result.payload_bit_offset);
+            result.note = "Parsed AIS base-station UTC/date response fields after preamble/flag synchronization.";
         } else if (message_type == 18U && message_available_bits >= 168U) {
             unsigned reserved = 0;
             unsigned sog = 0;

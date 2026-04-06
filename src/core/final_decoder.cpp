@@ -435,6 +435,9 @@ std::string terminal_reason_for_path(const TargetReport& report, bool terminal_r
     }
     switch (report.frame_parse.path) {
     case DecodePathType::AISGMSK:
+        if (contains_token_ci(merged_field_value(report, "deep_decode_stage"), "base_station")) {
+            return "ais_base_station_time_position_ready";
+        }
         if (contains_token_ci(merged_field_value(report, "deep_decode_stage"), "aton")) {
             return "ais_aton_registry_ready";
         }
@@ -507,6 +510,7 @@ void append_path_specific_fields(FinalDecodeResult& result, const TargetReport& 
         append_selected_field(result, report.frame_parse.fields, report, "message_type", 0.84);
         append_selected_field(result, report.frame_parse.fields, report, "message_profile", 0.82);
         append_selected_field(result, report.frame_parse.fields, report, "mmsi", 0.82);
+        append_selected_field(result, report.frame_parse.fields, report, "base_station_report_kind", 0.80);
         append_selected_field(result, report.frame_parse.fields, report, "navigation_status_hint", 0.78);
         append_selected_field(result, report.frame_parse.fields, report, "position_accuracy", 0.76);
         append_selected_field(result, report.frame_parse.fields, report, "position_status", 0.78);
@@ -535,7 +539,15 @@ void append_path_specific_fields(FinalDecodeResult& result, const TargetReport& 
         append_selected_field(result, report.frame_parse.fields, report, "draught_m", 0.74);
         append_selected_field(result, report.frame_parse.fields, report, "destination", 0.78);
         append_selected_field(result, report.frame_parse.fields, report, "station_type", 0.74);
+        append_selected_field(result, report.frame_parse.fields, report, "utc_year", 0.72);
+        append_selected_field(result, report.frame_parse.fields, report, "utc_month", 0.70);
+        append_selected_field(result, report.frame_parse.fields, report, "utc_day", 0.70);
+        append_selected_field(result, report.frame_parse.fields, report, "utc_hour", 0.70);
+        append_selected_field(result, report.frame_parse.fields, report, "utc_minute", 0.70);
         append_selected_field(result, report.frame_parse.fields, report, "utc_second", 0.68);
+        append_selected_field(result, report.frame_parse.fields, report, "utc_datetime_status", 0.68);
+        append_selected_field(result, report.frame_parse.fields, report, "utc_datetime_ready", 0.68);
+        append_selected_field(result, report.frame_parse.fields, report, "epfd_type", 0.70);
         append_selected_field(result, report.frame_parse.fields, report, "off_position_indicator", 0.70);
         append_selected_field(result, report.frame_parse.fields, report, "virtual_aid_flag", 0.70);
         append_selected_field(result, report.frame_parse.fields, report, "virtual_aid_state", 0.68);
