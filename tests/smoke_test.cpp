@@ -2019,7 +2019,7 @@ int main() {
         }
 
         {
-            std::vector<int> bits = {1, 0, 0, 1};
+            std::vector<int> bits = {0, 1, 0, 0};
             append_bits(bits, alternating_bits(24, 0));
             append_bits(bits, bits_from_u32(0x7E, 8));
             append_bits(bits, build_ais_message19_bits(0, 412998877U, 0, 76, 1, 73500000, 22300000, 1250, 123, 35, 0, "COAST RUNNER", 60, 25, 14, 4, 5, 1, 1, 0, 1));
@@ -2354,21 +2354,88 @@ int main() {
                 frame_field_value(frame_parse, "matype1_stream_format") != "generic_packetized" ||
                 frame_field_value(frame_parse, "gse_start_flag") != "yes" ||
                 frame_field_value(frame_parse, "gse_end_flag") != "yes" ||
+                frame_field_value(frame_parse, "gse_header_layout") != "complete_pdu_header" ||
+                frame_field_value(frame_parse, "gse_protocol_field_status") != "inline_protocol_type" ||
                 frame_field_value(frame_parse, "gse_protocol_type_hex") != "0x0800" ||
                 frame_field_value(frame_parse, "gse_protocol_type_name") != "IPv4" ||
                 frame_field_value(frame_parse, "gse_total_header_bytes") != "10" ||
-                frame_field_value(frame_parse, "gse_payload_expected_bytes") != "64" ||
+                frame_field_value(frame_parse, "gse_payload_expected_bytes") != "56" ||
+                frame_field_value(frame_parse, "gse_fragment_payload_expected_bytes") != "56" ||
                 frame_field_value(frame_parse, "gse_payload_visible_bytes") != "4" ||
-                frame_field_value(frame_parse, "gse_payload_remaining_bytes") != "60" ||
+                frame_field_value(frame_parse, "gse_fragment_payload_visible_bytes") != "4" ||
+                frame_field_value(frame_parse, "gse_payload_remaining_bytes") != "52" ||
+                frame_field_value(frame_parse, "gse_fragment_payload_remaining_bytes") != "52" ||
                 !has_frame_field(frame_parse, "gse_payload_entry_status") ||
                 frame_field_value(frame_parse, "gse_payload_completion_status") != "payload_partial_visible" ||
+                frame_field_value(frame_parse, "gse_reassembly_entry_status") != "complete_pdu_partial_visible" ||
                 !has_frame_field(frame_parse, "gse_reassembly_state") ||
                 !has_frame_field(frame_parse, "gse_route_key") ||
+                frame_field_value(frame_parse, "gse_reassembly_route_key") !=
+                    "GSE_IPv4_complete_pdu_candidate_0x000000000000_PDU" ||
                 frame_field_value(frame_parse, "gse_payload_route_key") != "GSE_IPv4_complete_pdu_candidate_0x000000000000_PAYLOAD" ||
                 !has_frame_field(frame_parse, "gse_payload_offset_bits") ||
                 !has_frame_field(frame_parse, "gse_payload_preview_hex") ||
                 frame_field_value(frame_parse, "deep_decode_stage") != "gse_header_fragment_parsed") {
                 std::cerr << "Smoke test failed: DVB parser did not expose GSE header fields.\n";
+                return 1;
+            }
+        }
+
+        {
+            std::vector<int> bits = {1, 0, 0, 1};
+            append_bits(
+                bits,
+                build_dvb_bbheader_bits(
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    1,
+                    0,
+                    128,
+                    648,
+                    0x00,
+                    0));
+            append_bits(bits, bits_from_u32((1U << 15U) | 15U, 16));
+            append_byte_bits(bits, 0x21);
+            append_bits(bits, bits_from_u32(64U, 16));
+            append_bits(bits, bits_from_u32(0x86DDU, 16));
+            append_byte_sequence(bits, {0x11U, 0x22U, 0x33U, 0x44U, 0x55U, 0x66U});
+            append_byte_sequence(bits, {0xAAU, 0xBBU, 0xCCU, 0xDDU});
+            const auto report = make_frame_sync_target(
+                bits,
+                vsat::DecodePathType::DVBS2BasebandFrame,
+                vsat::FrameSyncStrategyType::BBHeaderSearch,
+                64);
+            const auto frame_sync = synchronizer.synchronize(report);
+            if (!frame_sync.ready_for_decode ||
+                frame_sync.matches.empty() ||
+                frame_sync.matches.front().decode_path != vsat::DecodePathType::DVBS2BasebandFrame) {
+                std::cerr << "Smoke test failed: frame synchronizer did not match DVB fragmented GSE BBHEADER.\n";
+                return 1;
+            }
+            auto parsed_report = report;
+            parsed_report.frame_sync = frame_sync;
+            const auto frame_parse = frame_parser.parse(parsed_report);
+            if (!frame_parse.success ||
+                frame_field_value(frame_parse, "gse_start_flag") != "yes" ||
+                frame_field_value(frame_parse, "gse_end_flag") != "no" ||
+                frame_field_value(frame_parse, "gse_header_layout") != "start_fragment_header" ||
+                frame_field_value(frame_parse, "gse_fragment_id") != "33" ||
+                frame_field_value(frame_parse, "gse_fragment_id_hex") != "0x21" ||
+                frame_field_value(frame_parse, "gse_total_pdu_length_bytes") != "64" ||
+                frame_field_value(frame_parse, "gse_protocol_type_name") != "IPv6" ||
+                frame_field_value(frame_parse, "gse_total_header_bytes") != "13" ||
+                frame_field_value(frame_parse, "gse_payload_expected_bytes") != "4" ||
+                frame_field_value(frame_parse, "gse_fragment_payload_expected_bytes") != "4" ||
+                frame_field_value(frame_parse, "gse_fragment_payload_visible_bytes") != "4" ||
+                frame_field_value(frame_parse, "gse_fragment_payload_remaining_bytes") != "0" ||
+                frame_field_value(frame_parse, "gse_reassembly_entry_status") != "start_fragment_buffer_ready" ||
+                frame_field_value(frame_parse, "gse_reassembly_route_key") != "GSE_FID_0x21_IPv6_TL_64" ||
+                frame_field_value(frame_parse, "gse_route_key") !=
+                    "GSE_IPv6_start_fragment_candidate_0x112233445566_FID_0x21") {
+                std::cerr << "Smoke test failed: DVB parser did not expose fragmented GSE reassembly fields.\n";
                 return 1;
             }
         }
@@ -3535,18 +3602,25 @@ int main() {
             report.frame_parse.fields.push_back({"gse_protocol_type_name", "IPv4", 0.76});
             report.frame_parse.fields.push_back({"gse_start_flag", "yes", 0.74});
             report.frame_parse.fields.push_back({"gse_end_flag", "yes", 0.74});
+            report.frame_parse.fields.push_back({"gse_header_layout", "complete_pdu_header", 0.72});
             report.frame_parse.fields.push_back({"gse_length_field", "512", 0.72});
+            report.frame_parse.fields.push_back({"gse_protocol_field_status", "inline_protocol_type", 0.68});
             report.frame_parse.fields.push_back({"gse_label_type_name", "SixByte_Label", 0.70});
             report.frame_parse.fields.push_back({"gse_total_header_bytes", "10", 0.68});
             report.frame_parse.fields.push_back({"gse_payload_offset_bits", "256", 0.66});
-            report.frame_parse.fields.push_back({"gse_payload_expected_bytes", "512", 0.66});
-            report.frame_parse.fields.push_back({"gse_payload_visible_bytes", "512", 0.66});
+            report.frame_parse.fields.push_back({"gse_fragment_payload_expected_bytes", "504", 0.66});
+            report.frame_parse.fields.push_back({"gse_payload_expected_bytes", "504", 0.66});
+            report.frame_parse.fields.push_back({"gse_fragment_payload_visible_bytes", "504", 0.66});
+            report.frame_parse.fields.push_back({"gse_payload_visible_bytes", "504", 0.66});
+            report.frame_parse.fields.push_back({"gse_fragment_payload_remaining_bytes", "0", 0.64});
             report.frame_parse.fields.push_back({"gse_payload_remaining_bytes", "0", 0.64});
+            report.frame_parse.fields.push_back({"gse_reassembly_entry_status", "complete_pdu_ready", 0.66});
             report.frame_parse.fields.push_back({"gse_payload_preview_hex", "0x00000000", 0.64});
             report.frame_parse.fields.push_back({"gse_payload_entry_status", "complete_payload_entry", 0.68});
             report.frame_parse.fields.push_back({"gse_payload_completion_status", "payload_complete_visible", 0.66});
             report.frame_parse.fields.push_back({"gse_reassembly_state", "payload_visible_complete", 0.66});
             report.frame_parse.fields.push_back({"gse_route_key", "GSE_IPv4_complete_pdu_candidate_0x000000000000", 0.66});
+            report.frame_parse.fields.push_back({"gse_reassembly_route_key", "GSE_IPv4_complete_pdu_candidate_0x000000000000_PDU", 0.64});
             report.frame_parse.fields.push_back({"gse_payload_route_key", "GSE_IPv4_complete_pdu_candidate_0x000000000000_PAYLOAD", 0.64});
             report.frame_parse.fields.push_back({"payload_preview_hex", "0xABCD1234", 0.70});
             report.frame_parse.fields.push_back({"deep_decode_stage", "gse_header_fragment_parsed", 0.84});
@@ -3564,17 +3638,25 @@ int main() {
                 final_field_value(final_decode, "gse_protocol_type_name") != "IPv4" ||
                 final_field_value(final_decode, "gse_start_flag") != "yes" ||
                 final_field_value(final_decode, "gse_end_flag") != "yes" ||
+                final_field_value(final_decode, "gse_header_layout") != "complete_pdu_header" ||
                 final_field_value(final_decode, "gse_length_field") != "512" ||
+                final_field_value(final_decode, "gse_protocol_field_status") != "inline_protocol_type" ||
                 final_field_value(final_decode, "gse_label_type_name") != "SixByte_Label" ||
                 final_field_value(final_decode, "gse_total_header_bytes") != "10" ||
                 final_field_value(final_decode, "gse_payload_offset_bits") != "256" ||
-                final_field_value(final_decode, "gse_payload_expected_bytes") != "512" ||
-                final_field_value(final_decode, "gse_payload_visible_bytes") != "512" ||
+                final_field_value(final_decode, "gse_payload_expected_bytes") != "504" ||
+                final_field_value(final_decode, "gse_fragment_payload_expected_bytes") != "504" ||
+                final_field_value(final_decode, "gse_payload_visible_bytes") != "504" ||
+                final_field_value(final_decode, "gse_fragment_payload_visible_bytes") != "504" ||
                 final_field_value(final_decode, "gse_payload_remaining_bytes") != "0" ||
+                final_field_value(final_decode, "gse_fragment_payload_remaining_bytes") != "0" ||
                 final_field_value(final_decode, "gse_payload_preview_hex") != "0x00000000" ||
                 final_field_value(final_decode, "gse_payload_entry_status") != "complete_payload_entry" ||
                 final_field_value(final_decode, "gse_payload_completion_status") != "payload_complete_visible" ||
                 final_field_value(final_decode, "gse_reassembly_state") != "payload_visible_complete" ||
+                final_field_value(final_decode, "gse_reassembly_entry_status") != "complete_pdu_ready" ||
+                final_field_value(final_decode, "gse_reassembly_route_key") !=
+                    "GSE_IPv4_complete_pdu_candidate_0x000000000000_PDU" ||
                 final_field_value(final_decode, "gse_payload_route_key") != "GSE_IPv4_complete_pdu_candidate_0x000000000000_PAYLOAD" ||
                 final_field_value(final_decode, "final_terminal_reason") != "dvb_gse_payload_complete_ready" ||
                 final_field_value(final_decode, "payload_preview_hex") != "0xABCD1234") {

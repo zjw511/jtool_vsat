@@ -4676,6 +4676,9 @@ FrameParseResult parse_dvb_bbheader(const TargetReport& report, const FrameSyncM
             if (read_bits(report.protocol.handoff.hard_bits, result.payload_bit_offset, 16U, gse_header)) {
                 const bool gse_start_flag = (gse_header & 0x8000U) != 0U;
                 const bool gse_end_flag = (gse_header & 0x4000U) != 0U;
+                const bool gse_complete_packet = gse_start_flag && gse_end_flag;
+                const bool gse_start_fragment = gse_start_flag && !gse_end_flag;
+                const bool gse_end_fragment = !gse_start_flag && gse_end_flag;
                 const unsigned gse_label_type = (gse_header >> 12U) & 0x3U;
                 const unsigned gse_length = gse_header & 0x0FFFU;
                 result.fields.push_back(make_field("gse_base_header_hex", format_hex(gse_header, 4), 0.74));
@@ -4691,23 +4694,60 @@ FrameParseResult parse_dvb_bbheader(const TargetReport& report, const FrameSyncM
                                                                      : (gse_end_flag ? "end_fragment_candidate"
                                                                                      : "middle_fragment_candidate")),
                     0.70));
-                if (result.payload_bit_length >= 32U) {
+                result.fields.push_back(make_field(
+                    "gse_header_layout",
+                    gse_complete_packet ? "complete_pdu_header"
+                                        : (gse_start_fragment ? "start_fragment_header"
+                                                              : (gse_end_fragment ? "end_fragment_header"
+                                                                                  : "middle_fragment_header")),
+                    0.68));
+                std::size_t gse_header_bytes = 2U;
+                std::size_t gse_label_bytes = 0U;
+                std::size_t gse_header_bytes_after_length = 0U;
+                std::size_t gse_header_cursor = result.payload_bit_offset + 16U;
+                if (!gse_complete_packet && gse_header_cursor + 8U <= report.protocol.handoff.hard_bits.size()) {
+                    unsigned gse_fragment_id = 0U;
+                    if (read_bits(report.protocol.handoff.hard_bits, gse_header_cursor, 8U, gse_fragment_id)) {
+                        result.fields.push_back(make_field("gse_fragment_id", std::to_string(gse_fragment_id), 0.68));
+                        result.fields.push_back(make_field("gse_fragment_id_hex", format_hex(gse_fragment_id, 2), 0.66));
+                    }
+                    gse_header_cursor += 8U;
+                    gse_header_bytes += 1U;
+                    gse_header_bytes_after_length += 1U;
+                }
+                if (gse_start_fragment && gse_header_cursor + 16U <= report.protocol.handoff.hard_bits.size()) {
+                    unsigned gse_total_length = 0U;
+                    if (read_bits(report.protocol.handoff.hard_bits, gse_header_cursor, 16U, gse_total_length)) {
+                        result.fields.push_back(make_field("gse_total_pdu_length_bytes", std::to_string(gse_total_length), 0.68));
+                    }
+                    gse_header_cursor += 16U;
+                    gse_header_bytes += 2U;
+                    gse_header_bytes_after_length += 2U;
+                }
+                result.fields.push_back(make_field(
+                    "gse_protocol_field_status",
+                    gse_start_flag ? "inline_protocol_type" : "carried_by_start_fragment",
+                    0.66));
+                if (gse_start_flag && gse_header_cursor + 16U <= report.protocol.handoff.hard_bits.size()) {
                     unsigned gse_protocol_type = 0;
-                    if (read_bits(report.protocol.handoff.hard_bits, result.payload_bit_offset + 16U, 16U, gse_protocol_type)) {
+                    if (read_bits(report.protocol.handoff.hard_bits, gse_header_cursor, 16U, gse_protocol_type)) {
                         result.fields.push_back(make_field("gse_protocol_type_hex", format_hex(gse_protocol_type, 4), 0.68));
                         result.fields.push_back(make_field("gse_protocol_type_name", gse_protocol_type_name(gse_protocol_type), 0.66));
                     }
+                    gse_header_cursor += 16U;
+                    gse_header_bytes += 2U;
+                    gse_header_bytes_after_length += 2U;
                 }
-                std::size_t gse_header_bytes = 4U;
-                std::size_t gse_label_bytes = 0U;
-                if (gse_label_type == 0U) {
-                    gse_label_bytes = 6U;
-                } else if (gse_label_type == 1U) {
-                    gse_label_bytes = 3U;
+                if (gse_start_flag) {
+                    if (gse_label_type == 0U) {
+                        gse_label_bytes = 6U;
+                    } else if (gse_label_type == 1U) {
+                        gse_label_bytes = 3U;
+                    }
                 }
                 result.fields.push_back(make_field("gse_header_bytes", std::to_string(gse_header_bytes), 0.66));
                 result.fields.push_back(make_field("gse_label_bytes", std::to_string(gse_label_bytes), 0.66));
-                const std::size_t gse_label_offset = result.payload_bit_offset + gse_header_bytes * 8U;
+                const std::size_t gse_label_offset = gse_header_cursor;
                 if (gse_label_bytes > 0U &&
                     gse_label_offset + gse_label_bytes * 8U <= report.protocol.handoff.hard_bits.size()) {
                     result.fields.push_back(make_field(
@@ -4717,37 +4757,82 @@ FrameParseResult parse_dvb_bbheader(const TargetReport& report, const FrameSyncM
                 }
                 const std::size_t gse_payload_offset = gse_label_offset + gse_label_bytes * 8U;
                 const std::size_t gse_payload_visible_bits = available_bits(report.protocol.handoff.hard_bits, gse_payload_offset);
-                const std::size_t gse_payload_visible_bytes = gse_payload_visible_bits / 8U;
+                const std::size_t gse_payload_visible_bytes_total = gse_payload_visible_bits / 8U;
                 const std::size_t gse_total_header_bytes = gse_header_bytes + gse_label_bytes;
+                const std::size_t gse_trailer_crc32_expected_bytes = gse_end_fragment ? 4U : 0U;
+                const std::size_t gse_payload_expected_bytes =
+                    static_cast<std::size_t>(gse_length) >
+                            (gse_header_bytes_after_length + gse_label_bytes + gse_trailer_crc32_expected_bytes)
+                        ? static_cast<std::size_t>(gse_length) -
+                              (gse_header_bytes_after_length + gse_label_bytes + gse_trailer_crc32_expected_bytes)
+                        : 0U;
+                const std::size_t gse_payload_visible_bytes =
+                    std::min(gse_payload_visible_bytes_total, gse_payload_expected_bytes);
                 const std::size_t gse_payload_remaining_bytes =
-                    static_cast<std::size_t>(gse_length) > gse_payload_visible_bytes
-                        ? static_cast<std::size_t>(gse_length) - gse_payload_visible_bytes
+                    gse_payload_expected_bytes > gse_payload_visible_bytes
+                        ? gse_payload_expected_bytes - gse_payload_visible_bytes
+                        : 0U;
+                const std::size_t gse_trailer_crc32_visible_bytes =
+                    gse_payload_visible_bytes_total > gse_payload_visible_bytes
+                        ? std::min(
+                              gse_trailer_crc32_expected_bytes,
+                              gse_payload_visible_bytes_total - gse_payload_visible_bytes)
                         : 0U;
                 result.fields.push_back(make_field("gse_total_header_bytes", std::to_string(gse_total_header_bytes), 0.66));
-                result.fields.push_back(make_field("gse_payload_expected_bytes", std::to_string(gse_length), 0.66));
+                result.fields.push_back(make_field("gse_payload_expected_bytes", std::to_string(gse_payload_expected_bytes), 0.66));
                 result.fields.push_back(make_field("gse_payload_offset_bits", std::to_string(gse_payload_offset), 0.64));
+                result.fields.push_back(make_field(
+                    "gse_fragment_payload_expected_bytes",
+                    std::to_string(gse_payload_expected_bytes),
+                    0.66));
                 result.fields.push_back(make_field("gse_payload_visible_bytes", std::to_string(gse_payload_visible_bytes), 0.64));
+                result.fields.push_back(make_field(
+                    "gse_fragment_payload_visible_bytes",
+                    std::to_string(gse_payload_visible_bytes),
+                    0.64));
                 result.fields.push_back(make_field("gse_payload_remaining_bytes", std::to_string(gse_payload_remaining_bytes), 0.62));
-                if (gse_payload_visible_bits > 0U) {
+                result.fields.push_back(make_field(
+                    "gse_fragment_payload_remaining_bytes",
+                    std::to_string(gse_payload_remaining_bytes),
+                    0.62));
+                result.fields.push_back(make_field(
+                    "gse_trailer_crc32_expected_bytes",
+                    std::to_string(gse_trailer_crc32_expected_bytes),
+                    0.60));
+                result.fields.push_back(make_field(
+                    "gse_trailer_crc32_visible_bytes",
+                    std::to_string(gse_trailer_crc32_visible_bytes),
+                    0.58));
+                if (gse_payload_visible_bytes > 0U) {
                     result.fields.push_back(make_field(
                         "gse_payload_preview_hex",
                         bits_to_hex_string(
                             report.protocol.handoff.hard_bits,
                             gse_payload_offset,
-                            std::min<std::size_t>(32U, gse_payload_visible_bits)),
+                            std::min<std::size_t>(32U, gse_payload_visible_bytes * 8U)),
                         0.62));
                 }
+                if (gse_trailer_crc32_visible_bytes >= 4U) {
+                    const std::size_t gse_crc_offset = gse_payload_offset + gse_payload_expected_bytes * 8U;
+                    result.fields.push_back(make_field(
+                        "gse_trailer_crc32_hex",
+                        bits_to_hex_string(report.protocol.handoff.hard_bits, gse_crc_offset, 32U),
+                        0.60));
+                }
                 const double gse_fragment_coverage =
-                    gse_length > 0U
-                        ? std::min(1.0, static_cast<double>(gse_payload_visible_bytes) / static_cast<double>(gse_length))
+                    gse_payload_expected_bytes > 0U
+                        ? std::min(
+                              1.0,
+                              static_cast<double>(gse_payload_visible_bytes) /
+                                  static_cast<double>(gse_payload_expected_bytes))
                         : 0.0;
                 result.fields.push_back(make_field("gse_fragment_coverage_ratio", format_decimal(gse_fragment_coverage, 4), 0.62));
                 result.fields.push_back(make_field(
                     "gse_payload_entry_status",
-                    gse_start_flag && gse_end_flag
-                        ? "complete_payload_entry"
-                        : (gse_start_flag ? "start_fragment_entry"
-                                          : (gse_end_flag ? "end_fragment_entry" : "middle_fragment_entry")),
+                    gse_complete_packet ? "complete_payload_entry"
+                                        : (gse_start_fragment ? "start_fragment_entry"
+                                                              : (gse_end_fragment ? "end_fragment_entry"
+                                                                                  : "middle_fragment_entry")),
                     0.66));
                 result.fields.push_back(make_field(
                     "gse_payload_completion_status",
@@ -4757,22 +4842,60 @@ FrameParseResult parse_dvb_bbheader(const TargetReport& report, const FrameSyncM
                     gse_fragment_coverage >= 1.0 ? 0.64 : (gse_payload_visible_bytes > 0U ? 0.58 : 0.42)));
                 result.fields.push_back(make_field(
                     "gse_reassembly_state",
-                    gse_fragment_coverage >= 1.0
-                        ? "payload_visible_complete"
-                        : (gse_start_flag && !gse_end_flag ? "await_tail_fragments"
-                                                           : (gse_end_flag ? "tail_fragment_visible"
-                                                                           : "fragment_chain_incomplete")),
+                    gse_complete_packet
+                        ? (gse_fragment_coverage >= 1.0 ? "payload_visible_complete" : "complete_pdu_partial_visible")
+                        : (gse_start_fragment ? (gse_fragment_coverage >= 1.0 ? "await_tail_fragments"
+                                                                              : "start_fragment_partial_visible")
+                                              : (gse_end_fragment
+                                                     ? (gse_fragment_coverage >= 1.0 &&
+                                                                gse_trailer_crc32_visible_bytes >=
+                                                                    gse_trailer_crc32_expected_bytes
+                                                            ? "tail_fragment_crc_visible"
+                                                            : "tail_fragment_partial_visible")
+                                                     : (gse_fragment_coverage >= 1.0
+                                                            ? "middle_fragment_buffer_ready"
+                                                            : "fragment_chain_incomplete"))),
                     0.64));
+                result.fields.push_back(make_field(
+                    "gse_reassembly_entry_status",
+                    gse_complete_packet
+                        ? (gse_fragment_coverage >= 1.0 ? "complete_pdu_ready" : "complete_pdu_partial_visible")
+                        : (gse_start_fragment ? (gse_fragment_coverage >= 1.0 ? "start_fragment_buffer_ready"
+                                                                              : "start_fragment_partial_visible")
+                                              : (gse_end_fragment
+                                                     ? (gse_fragment_coverage >= 1.0 &&
+                                                                gse_trailer_crc32_visible_bytes >=
+                                                                    gse_trailer_crc32_expected_bytes
+                                                            ? "end_fragment_crc_ready"
+                                                            : "end_fragment_partial_visible")
+                                                     : (gse_fragment_coverage >= 1.0
+                                                            ? "middle_fragment_buffer_ready"
+                                                            : "middle_fragment_partial_visible"))),
+                    0.62));
                 const std::string gse_route_protocol = latest_field_value(result.fields, "gse_protocol_type_name").empty()
                                                            ? latest_field_value(result.fields, "gse_protocol_type_hex")
                                                            : latest_field_value(result.fields, "gse_protocol_type_name");
                 const std::string gse_label_key = latest_field_value(result.fields, "gse_label_preview_hex");
+                const std::string gse_fragment_id_hex = latest_field_value(result.fields, "gse_fragment_id_hex");
                 result.fields.push_back(make_field(
                     "gse_route_key",
                     "GSE_" + (gse_route_protocol.empty() ? std::string("Unknown") : gse_route_protocol) + "_" +
                         latest_field_value(result.fields, "gse_packet_state") +
-                        (gse_label_key.empty() ? std::string() : "_" + gse_label_key),
+                        (gse_label_key.empty() ? std::string() : "_" + gse_label_key) +
+                        (gse_fragment_id_hex.empty() ? std::string() : "_FID_" + gse_fragment_id_hex),
                     0.64));
+                std::string gse_reassembly_route_key =
+                    latest_field_value(result.fields, "gse_route_key") + "_PDU";
+                if (!gse_fragment_id_hex.empty()) {
+                    gse_reassembly_route_key =
+                        "GSE_FID_" + gse_fragment_id_hex + "_" +
+                        (gse_route_protocol.empty() ? std::string("InheritedProtocol") : gse_route_protocol);
+                    const std::string total_length = latest_field_value(result.fields, "gse_total_pdu_length_bytes");
+                    if (!total_length.empty()) {
+                        gse_reassembly_route_key += "_TL_" + total_length;
+                    }
+                }
+                result.fields.push_back(make_field("gse_reassembly_route_key", gse_reassembly_route_key, 0.62));
                 result.fields.push_back(make_field(
                     "gse_payload_route_key",
                     latest_field_value(result.fields, "gse_route_key") + "_PAYLOAD",
