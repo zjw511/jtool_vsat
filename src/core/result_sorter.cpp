@@ -71,6 +71,203 @@ std::string join_segments(const std::vector<std::string>& segments) {
     return out;
 }
 
+const FrameSyncMatch* find_frame_sync_match(const TargetReport& report, DecodePathType path) {
+    for (const auto& match : report.frame_sync.matches) {
+        if (match.decode_path == path) {
+            return &match;
+        }
+    }
+    return nullptr;
+}
+
+std::string ais_message_label_hint(const TargetReport& report) {
+    const std::string profile = tokenized(field_value(report.frame_parse.fields, "message_profile"));
+    const std::string message_type = field_value(report.frame_parse.fields, "message_type");
+    const std::string mmsi = field_value(report.frame_parse.fields, "mmsi");
+    const std::string vessel_name = tokenized(field_value(report.frame_parse.fields, "vessel_name"));
+    const std::string call_sign = tokenized(field_value(report.frame_parse.fields, "call_sign"));
+    const std::string imo_number = field_value(report.frame_parse.fields, "imo_number");
+    std::string navigation_status = tokenized(field_value(report.frame_parse.fields, "navigation_status_hint"));
+    if (navigation_status.empty()) {
+        navigation_status = tokenized(field_value(report.frame_parse.fields, "navigation_status"));
+    }
+    const std::string base = profile.empty() ? "AIS" : profile;
+    if (!vessel_name.empty()) {
+        std::vector<std::string> parts = {base, vessel_name};
+        if (!mmsi.empty()) {
+            parts.push_back("MMSI");
+            parts.push_back(mmsi);
+        }
+        return join_segments(parts);
+    }
+    if (!call_sign.empty()) {
+        std::vector<std::string> parts = {base, call_sign};
+        if (!imo_number.empty() && imo_number != "0") {
+            parts.push_back("IMO" + imo_number);
+        }
+        return join_segments(parts);
+    }
+    if (!imo_number.empty() && imo_number != "0") {
+        return base + "_IMO" + imo_number;
+    }
+    if (!mmsi.empty()) {
+        return base + "_MMSI_" + mmsi;
+    }
+    std::vector<std::string> parts;
+    parts.push_back(base);
+    if (!message_type.empty()) {
+        parts.push_back("Type" + message_type);
+    }
+    if (!navigation_status.empty()) {
+        parts.push_back(navigation_status);
+    }
+    const std::string label = join_segments(parts);
+    return label.empty() ? "AIS" : label;
+}
+
+std::string ais_message_rationale(const TargetReport& report) {
+    const std::string profile = field_value(report.frame_parse.fields, "message_profile");
+    const std::string type = field_value(report.frame_parse.fields, "message_type");
+    const std::string mmsi = field_value(report.frame_parse.fields, "mmsi");
+    const std::string nav_status = field_value(report.frame_parse.fields, "navigation_status");
+    const std::string nav_status_hint = field_value(report.frame_parse.fields, "navigation_status_hint");
+    const std::string vessel_name = field_value(report.frame_parse.fields, "vessel_name");
+    const std::string call_sign = field_value(report.frame_parse.fields, "call_sign");
+    const std::string destination = field_value(report.frame_parse.fields, "destination");
+    std::ostringstream stream;
+    stream << "AIS context: profile=" << (profile.empty() ? "unknown" : profile)
+           << ", message_type=" << (type.empty() ? "unknown" : type)
+           << ", navigation_status=" << (nav_status.empty() ? "unknown" : nav_status)
+           << ", navigation_status_hint=" << (nav_status_hint.empty() ? "unknown" : nav_status_hint);
+    if (!mmsi.empty()) {
+        stream << ", mmsi=" << mmsi;
+    }
+    if (!vessel_name.empty()) {
+        stream << ", vessel_name=" << vessel_name;
+    }
+    if (!call_sign.empty()) {
+        stream << ", call_sign=" << call_sign;
+    }
+    if (!destination.empty()) {
+        stream << ", destination=" << destination;
+    }
+    stream << ".";
+    return stream.str();
+}
+
+std::string ccsds_transfer_label_hint(const TargetReport& report) {
+    const std::string spacecraft_id = field_value(report.frame_parse.fields, "spacecraft_id");
+    const std::string vcid = field_value(report.frame_parse.fields, "virtual_channel_id");
+    const std::string apid = field_value(report.frame_parse.fields, "packet_apid");
+    const std::string frame_profile = tokenized(field_value(report.frame_parse.fields, "transfer_frame_profile"));
+    const std::string frame_type = tokenized(field_value(report.frame_parse.fields, "packet_type_hint"));
+    const std::string sequence = field_value(report.frame_parse.fields, "packet_sequence_count");
+    std::vector<std::string> parts;
+    parts.push_back("CCSDS");
+    if (!frame_profile.empty()) {
+        parts.push_back(frame_profile);
+    }
+    if (!spacecraft_id.empty()) {
+        parts.push_back("SC" + spacecraft_id);
+    }
+    if (!vcid.empty()) {
+        parts.push_back("VC" + vcid);
+    }
+    if (!apid.empty()) {
+        parts.push_back("APID" + apid);
+    }
+    if (!frame_type.empty()) {
+        parts.push_back("FT" + frame_type);
+    }
+    if (!sequence.empty()) {
+        parts.push_back("SEQ" + sequence);
+    }
+    const std::string label = join_segments(parts);
+    return label.empty() ? "CCSDS" : label;
+}
+
+std::string ccsds_transfer_rationale(const TargetReport& report) {
+    const std::string spacecraft_id = field_value(report.frame_parse.fields, "spacecraft_id");
+    const std::string vcid = field_value(report.frame_parse.fields, "virtual_channel_id");
+    const std::string apid = field_value(report.frame_parse.fields, "packet_apid");
+    const std::string frame_profile = field_value(report.frame_parse.fields, "transfer_frame_profile");
+    const std::string frame_type = field_value(report.frame_parse.fields, "packet_type_hint");
+    const std::string sequence = field_value(report.frame_parse.fields, "packet_sequence_count");
+    const std::string packet_zone = field_value(report.frame_parse.fields, "packet_zone_status");
+    const std::string payload_framing = field_value(report.frame_parse.fields, "payload_framing_hint");
+    std::ostringstream stream;
+    stream << "CCSDS context: frame_profile=" << (frame_profile.empty() ? "Unknown" : frame_profile)
+           << ", spacecraft_id=" << (spacecraft_id.empty() ? "Unknown" : spacecraft_id)
+           << ", vcid=" << (vcid.empty() ? "Unknown" : vcid)
+           << ", apid=" << (apid.empty() ? "Unknown" : apid)
+           << ", frame_type=" << (frame_type.empty() ? "Unknown" : frame_type)
+           << ", sequence_count=" << (sequence.empty() ? "Unknown" : sequence)
+           << ", packet_zone=" << (packet_zone.empty() ? "Unknown" : packet_zone)
+           << ", payload_framing=" << (payload_framing.empty() ? "Unknown" : payload_framing)
+           << ".";
+    return stream.str();
+}
+
+std::string dvb_stream_label_hint(const TargetReport& report) {
+    const std::string format = field_value(report.frame_parse.fields, "matype1_stream_format");
+    const std::string dfl = field_value(report.frame_parse.fields, "dfl_bits");
+    const std::string payload_next_stage = tokenized(field_value(report.frame_parse.fields, "payload_next_stage"));
+    const std::string payload_fragment_status = tokenized(field_value(report.frame_parse.fields, "payload_fragment_status"));
+    std::string payload_lock = tokenized(field_value(report.frame_parse.fields, "ts_sync_lock"));
+    if (payload_lock.empty()) {
+        payload_lock = tokenized(field_value(report.frame_parse.fields, "user_packet_sync_status"));
+    }
+    std::vector<std::string> parts;
+    parts.push_back("DVB");
+    if (!format.empty()) {
+        parts.push_back(format);
+    }
+    if (!dfl.empty()) {
+        parts.push_back("DFL" + dfl);
+    }
+    if (!payload_next_stage.empty()) {
+        parts.push_back(payload_next_stage);
+    }
+    if (!payload_lock.empty()) {
+        parts.push_back(payload_lock);
+    }
+    if (!payload_fragment_status.empty()) {
+        parts.push_back(payload_fragment_status);
+    }
+    if (const FrameSyncMatch* match = find_frame_sync_match(report, DecodePathType::DVBS2BasebandFrame)) {
+        if (!match->handoff_profile.empty()) {
+            parts.push_back(tokenized(match->handoff_profile));
+        }
+    }
+    const std::string label = join_segments(parts);
+    return label.empty() ? "DVB" : label;
+}
+
+std::string dvb_stream_rationale(const TargetReport& report) {
+    const std::string format = field_value(report.frame_parse.fields, "matype1_stream_format");
+    const std::string dfl = field_value(report.frame_parse.fields, "dfl_bits");
+    const std::string crc = field_value(report.frame_parse.fields, "bbheader_crc_valid");
+    const std::string payload_next_stage = field_value(report.frame_parse.fields, "payload_next_stage");
+    const std::string payload_status = field_value(report.frame_parse.fields, "payload_fragment_status");
+    const std::string payload_lock =
+        !field_value(report.frame_parse.fields, "ts_sync_lock").empty()
+            ? field_value(report.frame_parse.fields, "ts_sync_lock")
+            : field_value(report.frame_parse.fields, "user_packet_sync_status");
+    std::ostringstream stream;
+    stream << "DVB BBHEADER context: format=" << (format.empty() ? "Unknown" : format)
+           << ", dfl_bits=" << (dfl.empty() ? "Unknown" : dfl)
+           << ", crc_valid=" << (crc.empty() ? "unknown" : crc)
+           << ", payload_next_stage=" << (payload_next_stage.empty() ? "Unknown" : payload_next_stage)
+           << ", payload_status=" << (payload_status.empty() ? "Unknown" : payload_status)
+           << ", payload_lock=" << (payload_lock.empty() ? "Unknown" : payload_lock);
+    if (const FrameSyncMatch* match = find_frame_sync_match(report, DecodePathType::DVBS2BasebandFrame)) {
+        stream << ", handoff_profile=" << (match->handoff_profile.empty() ? "none" : match->handoff_profile)
+               << ", payload_bits=" << match->payload_bit_length;
+    }
+    stream << ".";
+    return stream.str();
+}
+
 std::string navigation_constellation_hint(const TargetReport& report) {
     std::string value = merged_field_value(report, "navigation_constellation");
     if (!value.empty()) {
@@ -299,21 +496,11 @@ double best_frame_sync_confidence(const TargetReport& report) {
 std::string decode_specific_label(const TargetReport& report) {
     const DecodePathType path = best_decode_path(report);
     if (path == DecodePathType::AISGMSK) {
-        const std::string mmsi = field_value(report.frame_parse.fields, "mmsi");
-        if (!mmsi.empty()) {
-            return "AIS_MMSI_" + mmsi;
-        }
+        return ais_message_label_hint(report);
     }
 
     if (path == DecodePathType::CCSDSTransferFrame) {
-        const std::string spacecraft_id = field_value(report.frame_parse.fields, "spacecraft_id");
-        const std::string vcid = field_value(report.frame_parse.fields, "virtual_channel_id");
-        if (!spacecraft_id.empty() && !vcid.empty()) {
-            return "CCSDS_SC" + spacecraft_id + "_VC" + vcid;
-        }
-        if (!spacecraft_id.empty()) {
-            return "CCSDS_SC" + spacecraft_id;
-        }
+        return ccsds_transfer_label_hint(report);
     }
 
     if (path == DecodePathType::TTandCBurst) {
@@ -328,14 +515,7 @@ std::string decode_specific_label(const TargetReport& report) {
     }
 
     if (path == DecodePathType::DVBS2BasebandFrame) {
-        const std::string format = field_value(report.frame_parse.fields, "matype1_stream_format");
-        const std::string dfl = field_value(report.frame_parse.fields, "dfl_bits");
-        if (!format.empty() && !dfl.empty()) {
-            return "DVB_" + format + "_DFL" + dfl;
-        }
-        if (!format.empty()) {
-            return "DVB_" + format;
-        }
+        return dvb_stream_label_hint(report);
     }
 
     if (path == DecodePathType::COSPASSARSATBurst) {
@@ -466,6 +646,18 @@ std::string decorated_decode_path(const TargetReport& report, DecodePathType pat
 }
 
 std::string decode_rationale(const TargetReport& report, DecodePathType path) {
+    if (path == DecodePathType::AISGMSK) {
+        return ais_message_rationale(report);
+    }
+
+    if (path == DecodePathType::CCSDSTransferFrame) {
+        return ccsds_transfer_rationale(report);
+    }
+
+    if (path == DecodePathType::DVBS2BasebandFrame) {
+        return dvb_stream_rationale(report);
+    }
+
     if (path == DecodePathType::NavigationSpreadAcquisition) {
         const std::string top_prn = navigation_top_prn_hint(report);
         const std::string capture_state = navigation_capture_result_state_hint(report);

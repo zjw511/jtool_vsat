@@ -332,6 +332,258 @@ std::string note_field_value(const std::string& note, const std::string& key) {
     return normalize_hint_value(value);
 }
 
+std::string trim_ais_text(std::string value) {
+    for (char& ch : value) {
+        if (ch == '@') {
+            ch = ' ';
+        }
+    }
+    while (!value.empty() && value.back() == ' ') {
+        value.pop_back();
+    }
+    std::size_t first = value.find_first_not_of(' ');
+    if (first == std::string::npos) {
+        return "";
+    }
+    return value.substr(first);
+}
+
+char ais_sixbit_char(unsigned value) {
+    static const char table[] =
+        "@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_ !\"#$%&'()*+,-./0123456789:;<=>?";
+    return table[value & 0x3FU];
+}
+
+std::string read_ais_sixbit_text(
+    const std::vector<int>& bits,
+    std::size_t offset,
+    std::size_t char_count) {
+    std::string value;
+    value.reserve(char_count);
+    for (std::size_t index = 0; index < char_count; ++index) {
+        unsigned symbol = 0;
+        if (!read_bits(bits, offset + index * 6U, 6, symbol)) {
+            break;
+        }
+        value.push_back(ais_sixbit_char(symbol));
+    }
+    return trim_ais_text(value);
+}
+
+std::string ais_message_profile(unsigned message_type) {
+    switch (message_type) {
+    case 1:
+    case 2:
+    case 3:
+        return "ClassA_Position_Report";
+    case 5:
+        return "Static_and_Voyage_Data";
+    case 18:
+        return "ClassB_Position_Report";
+    case 24:
+        return "ClassB_Static_Data";
+    default:
+        return "AIS_Message_Generic";
+    }
+}
+
+std::string ais_navigation_status_name(unsigned nav_status) {
+    switch (nav_status) {
+    case 0:
+        return "under_way_using_engine";
+    case 1:
+        return "at_anchor";
+    case 2:
+        return "not_under_command";
+    case 3:
+        return "restricted_maneuverability";
+    case 4:
+        return "constrained_by_draught";
+    case 5:
+        return "moored";
+    case 6:
+        return "aground";
+    case 7:
+        return "engaged_in_fishing";
+    case 8:
+        return "under_way_sailing";
+    case 15:
+        return "not_defined";
+    default:
+        return "reserved";
+    }
+}
+
+std::string ais_ship_type_name(unsigned ship_type) {
+    if (ship_type == 0U) {
+        return "not_available";
+    }
+    if (ship_type >= 20U && ship_type <= 29U) {
+        return "wing_in_ground";
+    }
+    if (ship_type == 30U) {
+        return "fishing";
+    }
+    if (ship_type == 31U || ship_type == 32U) {
+        return "towing";
+    }
+    if (ship_type == 33U) {
+        return "dredging_or_underwater_ops";
+    }
+    if (ship_type == 34U) {
+        return "diving_ops";
+    }
+    if (ship_type == 35U) {
+        return "military_ops";
+    }
+    if (ship_type == 36U) {
+        return "sailing";
+    }
+    if (ship_type == 37U) {
+        return "pleasure_craft";
+    }
+    if (ship_type >= 40U && ship_type <= 49U) {
+        return "high_speed_craft";
+    }
+    if (ship_type >= 50U && ship_type <= 59U) {
+        return "service_craft";
+    }
+    if (ship_type >= 60U && ship_type <= 69U) {
+        return "passenger";
+    }
+    if (ship_type >= 70U && ship_type <= 79U) {
+        return "cargo";
+    }
+    if (ship_type >= 80U && ship_type <= 89U) {
+        return "tanker";
+    }
+    if (ship_type >= 90U && ship_type <= 99U) {
+        return "other";
+    }
+    return "reserved";
+}
+
+std::string ais_epfd_name(unsigned epfd_type) {
+    switch (epfd_type) {
+    case 0:
+        return "undefined";
+    case 1:
+        return "GPS";
+    case 2:
+        return "GLONASS";
+    case 3:
+        return "combined_GPS_GLONASS";
+    case 4:
+        return "Loran_C";
+    case 5:
+        return "Chayka";
+    case 6:
+        return "integrated_navigation_system";
+    case 7:
+        return "surveyed";
+    case 8:
+        return "Galileo";
+    default:
+        return "reserved";
+    }
+}
+
+std::string ccsds_transfer_frame_profile(unsigned version) {
+    switch (version) {
+    case 0:
+        return "TM_TransferFrame";
+    case 1:
+        return "AOS_or_non_TM_version";
+    default:
+        return "Reserved_or_extended_version";
+    }
+}
+
+std::string ccsds_first_header_pointer_state(unsigned first_header_pointer) {
+    if (first_header_pointer == 0x7FFU) {
+        return "no_packet_header";
+    }
+    if (first_header_pointer == 0x7FEU) {
+        return "idle_data_only";
+    }
+    return "packet_header_present";
+}
+
+std::string ccsds_sequence_flags_name(unsigned sequence_flags) {
+    switch (sequence_flags) {
+    case 0:
+        return "continuation_segment";
+    case 1:
+        return "first_segment";
+    case 2:
+        return "last_segment";
+    case 3:
+        return "unsegmented";
+    default:
+        return "reserved";
+    }
+}
+
+std::string ccsds_segment_length_hint(
+    unsigned segment_length_id,
+    unsigned first_header_pointer) {
+    if (first_header_pointer == 0x7FEU) {
+        return "idle_data_zone";
+    }
+    if (first_header_pointer == 0x7FFU) {
+        return "no_space_packet_header";
+    }
+    switch (segment_length_id) {
+    case 3:
+        return "packet_or_unsegmented_zone";
+    case 1:
+    case 2:
+        return "segmented_packet_zone";
+    default:
+        return "length_delimited_zone";
+    }
+}
+
+std::size_t periodic_sync_slots_visible(
+    std::size_t payload_bits,
+    std::size_t start_offset_bits,
+    std::size_t stride_bits) {
+    if (payload_bits <= start_offset_bits || stride_bits == 0) {
+        return 0;
+    }
+    return 1U + (payload_bits - start_offset_bits - 1U) / stride_bits;
+}
+
+std::size_t periodic_sync_matches(
+    const std::vector<int>& bits,
+    std::size_t offset,
+    std::size_t payload_bit_length,
+    std::size_t start_offset_bits,
+    std::size_t stride_bits,
+    unsigned expected_sync_byte,
+    std::size_t max_checks) {
+    if (stride_bits == 0 || max_checks == 0) {
+        return 0;
+    }
+
+    std::size_t matches = 0;
+    const std::size_t payload_end = std::min(bits.size(), offset + payload_bit_length);
+    for (std::size_t index = 0; index < max_checks; ++index) {
+        const std::size_t byte_offset = offset + start_offset_bits + index * stride_bits;
+        if (byte_offset + 8U > payload_end) {
+            break;
+        }
+        unsigned sync_value = 0;
+        if (!read_bits(bits, byte_offset, 8, sync_value)) {
+            break;
+        }
+        if (sync_value == expected_sync_byte) {
+            ++matches;
+        }
+    }
+    return matches;
+}
+
 std::string infer_navigation_constellation_hint(
     const std::string& signal_system_hint,
     const std::string& navigation_band) {
@@ -774,7 +1026,7 @@ FrameParseResult parse_ais(const TargetReport& report, const FrameSyncMatch& mat
     const auto& bits = report.protocol.handoff.hard_bits;
     const std::size_t message_start = result.payload_bit_offset;
     const std::size_t message_available_bits = available_bits(bits, message_start);
-    result.payload_bit_length = std::min<std::size_t>(168, message_available_bits);
+    result.payload_bit_length = message_available_bits;
 
     unsigned message_type = 0;
     unsigned repeat_indicator = 0;
@@ -788,8 +1040,11 @@ FrameParseResult parse_ais(const TargetReport& report, const FrameSyncMatch& mat
         result.fields.push_back(make_field("repeat_indicator", std::to_string(repeat_indicator), 0.90));
         result.fields.push_back(make_field("mmsi", std::to_string(mmsi), 0.90));
         result.fields.push_back(make_field("mmsi_mid_prefix", std::to_string(mmsi / 1000000U), 0.80));
+        result.fields.push_back(make_field("payload_bits_available", std::to_string(message_available_bits), 0.86));
+        result.fields.push_back(make_field("message_profile", ais_message_profile(message_type), 0.84));
         if (read_bits(bits, message_start + 38, 4, nav_status)) {
             result.fields.push_back(make_field("navigation_status", std::to_string(nav_status), 0.80));
+            result.fields.push_back(make_field("navigation_status_hint", ais_navigation_status_name(nav_status), 0.78));
         }
 
         if (message_type >= 1U && message_type <= 3U && message_available_bits >= 168U) {
@@ -819,6 +1074,10 @@ FrameParseResult parse_ais(const TargetReport& report, const FrameSyncMatch& mat
                 const bool latitude_valid = std::abs(latitude_raw) <= 54600000;
                 result.fields.push_back(make_field("rate_of_turn_raw", std::to_string(rate_of_turn), 0.80));
                 result.fields.push_back(make_field("speed_over_ground_raw", std::to_string(sog), 0.80));
+                result.fields.push_back(make_field(
+                    "speed_over_ground_knots",
+                    sog < 1023U ? format_decimal(static_cast<double>(sog) / 10.0, 1) : "not_available",
+                    sog < 1023U ? 0.82 : 0.54));
                 result.fields.push_back(make_field("position_accuracy", std::to_string(position_accuracy), 0.80));
                 result.fields.push_back(make_field(
                     "longitude_deg",
@@ -829,16 +1088,86 @@ FrameParseResult parse_ais(const TargetReport& report, const FrameSyncMatch& mat
                     latitude_valid ? format_decimal(static_cast<double>(latitude_raw) / 600000.0, 6) : "not_available",
                     latitude_valid ? 0.84 : 0.50));
                 result.fields.push_back(make_field("course_over_ground_raw", std::to_string(cog), 0.78));
+                result.fields.push_back(make_field(
+                    "course_over_ground_deg",
+                    cog < 3600U ? format_decimal(static_cast<double>(cog) / 10.0, 1) : "not_available",
+                    cog < 3600U ? 0.78 : 0.52));
                 result.fields.push_back(make_field("true_heading", std::to_string(true_heading), 0.78));
                 result.fields.push_back(make_field("timestamp_second", std::to_string(timestamp), 0.78));
                 result.fields.push_back(make_field("maneuver_indicator", std::to_string(maneuver_indicator), 0.74));
                 result.fields.push_back(make_field("raim_flag", std::to_string(raim), 0.74));
                 result.fields.push_back(make_field("radio_status", format_hex(radio_status, 5), 0.72));
-                result.fields.push_back(make_field("message_profile", "ClassA_Position_Report_1_2_3", 0.86));
+                result.fields.push_back(make_field(
+                    "position_report_class",
+                    "ClassA",
+                    0.86));
+                result.fields.push_back(make_field(
+                    "position_status",
+                    longitude_valid && latitude_valid ? "position_valid" : "position_not_available",
+                    longitude_valid && latitude_valid ? 0.82 : 0.52));
             }
             result.payload_bit_offset = message_start + 168;
             result.payload_bit_length = available_bits(bits, result.payload_bit_offset);
             result.note = "Parsed AIS message header and Class-A position-report fields after preamble/flag synchronization.";
+        } else if (message_type == 5U && message_available_bits >= 424U) {
+            unsigned ais_version = 0;
+            unsigned imo_number = 0;
+            unsigned ship_type = 0;
+            unsigned dimension_to_bow = 0;
+            unsigned dimension_to_stern = 0;
+            unsigned dimension_to_port = 0;
+            unsigned dimension_to_starboard = 0;
+            unsigned epfd_type = 0;
+            unsigned eta_month = 0;
+            unsigned eta_day = 0;
+            unsigned eta_hour = 0;
+            unsigned eta_minute = 0;
+            unsigned draught = 0;
+            unsigned dte_flag = 0;
+            const std::string call_sign = read_ais_sixbit_text(bits, message_start + 70, 7);
+            const std::string vessel_name = read_ais_sixbit_text(bits, message_start + 112, 20);
+            const std::string destination = read_ais_sixbit_text(bits, message_start + 302, 20);
+            if (read_bits(bits, message_start + 38, 2, ais_version) &&
+                read_bits(bits, message_start + 40, 30, imo_number) &&
+                read_bits(bits, message_start + 232, 8, ship_type) &&
+                read_bits(bits, message_start + 240, 9, dimension_to_bow) &&
+                read_bits(bits, message_start + 249, 9, dimension_to_stern) &&
+                read_bits(bits, message_start + 258, 6, dimension_to_port) &&
+                read_bits(bits, message_start + 264, 6, dimension_to_starboard) &&
+                read_bits(bits, message_start + 270, 4, epfd_type) &&
+                read_bits(bits, message_start + 274, 4, eta_month) &&
+                read_bits(bits, message_start + 278, 5, eta_day) &&
+                read_bits(bits, message_start + 283, 5, eta_hour) &&
+                read_bits(bits, message_start + 288, 6, eta_minute) &&
+                read_bits(bits, message_start + 294, 8, draught) &&
+                read_bits(bits, message_start + 422, 1, dte_flag)) {
+                result.fields.push_back(make_field("ais_version", std::to_string(ais_version), 0.84));
+                result.fields.push_back(make_field("imo_number", std::to_string(imo_number), 0.84));
+                result.fields.push_back(make_field("call_sign", call_sign.empty() ? "Unknown" : call_sign, call_sign.empty() ? 0.40 : 0.84));
+                result.fields.push_back(make_field("vessel_name", vessel_name.empty() ? "Unknown" : vessel_name, vessel_name.empty() ? 0.40 : 0.84));
+                result.fields.push_back(make_field("ship_type_code", std::to_string(ship_type), 0.82));
+                result.fields.push_back(make_field("ship_type_hint", ais_ship_type_name(ship_type), 0.80));
+                result.fields.push_back(make_field("dimension_to_bow_m", std::to_string(dimension_to_bow), 0.80));
+                result.fields.push_back(make_field("dimension_to_stern_m", std::to_string(dimension_to_stern), 0.80));
+                result.fields.push_back(make_field("dimension_to_port_m", std::to_string(dimension_to_port), 0.78));
+                result.fields.push_back(make_field("dimension_to_starboard_m", std::to_string(dimension_to_starboard), 0.78));
+                result.fields.push_back(make_field("epfd_type", std::to_string(epfd_type), 0.78));
+                result.fields.push_back(make_field("epfd_type_hint", ais_epfd_name(epfd_type), 0.76));
+                result.fields.push_back(make_field("eta_month", std::to_string(eta_month), 0.74));
+                result.fields.push_back(make_field("eta_day", std::to_string(eta_day), 0.74));
+                result.fields.push_back(make_field("eta_hour", std::to_string(eta_hour), 0.74));
+                result.fields.push_back(make_field("eta_minute", std::to_string(eta_minute), 0.74));
+                result.fields.push_back(make_field(
+                    "draught_m",
+                    draught > 0U ? format_decimal(static_cast<double>(draught) / 10.0, 1) : "0.0",
+                    0.74));
+                result.fields.push_back(make_field("destination", destination.empty() ? "Unknown" : destination, destination.empty() ? 0.40 : 0.82));
+                result.fields.push_back(make_field("data_terminal_ready", dte_flag == 0U ? "yes" : "no", 0.74));
+                result.fields.push_back(make_field("station_type", "ClassA_StaticVoyage", 0.82));
+            }
+            result.payload_bit_offset = message_start + 424;
+            result.payload_bit_length = available_bits(bits, result.payload_bit_offset);
+            result.note = "Parsed AIS message header and message-type-5 static/voyage fields after preamble/flag synchronization.";
         } else {
             result.payload_bit_offset = message_start + std::min<std::size_t>(38, message_available_bits);
             result.payload_bit_length = available_bits(bits, result.payload_bit_offset);
@@ -887,6 +1216,7 @@ FrameParseResult parse_ccsds(const TargetReport& report, const FrameSyncMatch& m
         result.fields.push_back(make_field("transfer_frame_version", std::to_string(version), 0.92));
         result.fields.push_back(make_field("spacecraft_id", std::to_string(spacecraft_id), 0.90));
         result.fields.push_back(make_field("virtual_channel_id", std::to_string(vcid), 0.90));
+        result.fields.push_back(make_field("transfer_frame_profile", ccsds_transfer_frame_profile(version), 0.86));
         result.fields.push_back(make_field("ocf_flag", std::to_string(ocf_flag), 0.86));
         result.fields.push_back(make_field("master_channel_frame_count", std::to_string(master_count), 0.85));
         result.fields.push_back(make_field("virtual_channel_frame_count", std::to_string(virtual_count), 0.85));
@@ -896,19 +1226,39 @@ FrameParseResult parse_ccsds(const TargetReport& report, const FrameSyncMatch& m
         result.fields.push_back(make_field("segment_length_id", std::to_string(segment_length_id), 0.82));
         result.fields.push_back(make_field("first_header_pointer", std::to_string(first_header_pointer), 0.82));
         result.fields.push_back(make_field("first_header_pointer_hex", format_hex(first_header_pointer, 3), 0.80));
+        result.fields.push_back(make_field("first_header_pointer_state", ccsds_first_header_pointer_state(first_header_pointer), 0.80));
+        result.fields.push_back(make_field("payload_framing_hint", ccsds_segment_length_hint(segment_length_id, first_header_pointer), 0.78));
         result.fields.push_back(make_field("ocf_expected", ocf_flag != 0U ? "yes" : "no", 0.78));
         result.fields.push_back(make_field("secondary_header_present", secondary_header_flag != 0U ? "yes" : "no", 0.78));
 
         const std::size_t data_field_start = frame_start + 48;
         result.payload_bit_offset = data_field_start;
         result.payload_bit_length = available_bits(bits, data_field_start);
+        result.fields.push_back(make_field("data_field_bits_visible", std::to_string(result.payload_bit_length), 0.80));
+        result.fields.push_back(make_field("data_field_octets_visible", std::to_string(result.payload_bit_length / 8U), 0.78));
+        result.fields.push_back(make_field(
+            "data_field_preview_hex",
+            bits_to_hex_string(bits, data_field_start, std::min<std::size_t>(64, result.payload_bit_length)),
+            result.payload_bit_length >= 16U ? 0.76 : 0.30));
+
+        if (secondary_header_flag != 0U && result.payload_bit_length >= 16U) {
+            result.fields.push_back(make_field(
+                "secondary_header_preview_hex",
+                bits_to_hex_string(bits, data_field_start, std::min<std::size_t>(32, result.payload_bit_length)),
+                0.72));
+        }
 
         if (first_header_pointer == 0x7FFU) {
             result.fields.push_back(make_field("packet_header_status", "no_packet_header_in_frame", 0.78));
+            result.fields.push_back(make_field("packet_zone_status", "no_space_packet_header_visible", 0.76));
+        } else if (first_header_pointer == 0x7FEU) {
+            result.fields.push_back(make_field("packet_header_status", "idle_data_only", 0.78));
+            result.fields.push_back(make_field("packet_zone_status", "idle_data_only", 0.76));
         } else {
             const std::size_t packet_header_offset =
                 data_field_start + static_cast<std::size_t>(first_header_pointer) * 8U;
             result.fields.push_back(make_field("packet_header_offset_bits", std::to_string(packet_header_offset), 0.76));
+            result.fields.push_back(make_field("packet_header_offset_octets", std::to_string(first_header_pointer), 0.76));
 
             unsigned packet_version = 0;
             unsigned packet_type = 0;
@@ -924,17 +1274,55 @@ FrameParseResult parse_ccsds(const TargetReport& report, const FrameSyncMatch& m
                 read_bits(bits, packet_header_offset + 16, 2, sequence_flags) &&
                 read_bits(bits, packet_header_offset + 18, 14, sequence_count) &&
                 read_bits(bits, packet_header_offset + 32, 16, packet_length)) {
+                const std::size_t packet_bytes_visible =
+                    available_bits(bits, packet_header_offset) / 8U;
+                const std::size_t packet_declared_data_octets =
+                    static_cast<std::size_t>(packet_length) + 1U;
+                const std::size_t packet_total_octets =
+                    6U + packet_declared_data_octets;
                 result.fields.push_back(make_field("packet_header_status", "parsed", 0.84));
+                result.fields.push_back(make_field(
+                    "packet_zone_status",
+                    packet_bytes_visible >= packet_total_octets ? "packet_body_visible" : "packet_fragment_visible",
+                    packet_bytes_visible >= packet_total_octets ? 0.80 : 0.68));
                 result.fields.push_back(make_field("packet_version", std::to_string(packet_version), 0.82));
                 result.fields.push_back(make_field("packet_type", std::to_string(packet_type), 0.82));
+                result.fields.push_back(make_field(
+                    "packet_type_hint",
+                    packet_type == 0U ? "telemetry_or_space_packet" : "telecommand_or_control",
+                    0.78));
                 result.fields.push_back(make_field("packet_secondary_header_flag", std::to_string(secondary_header), 0.82));
                 result.fields.push_back(make_field("packet_apid", std::to_string(apid), 0.82));
+                result.fields.push_back(make_field(
+                    "packet_apid_type",
+                    apid == 0x7FFU ? "idle_packet" : "user_apid",
+                    0.78));
                 result.fields.push_back(make_field("packet_sequence_flags", std::to_string(sequence_flags), 0.80));
+                result.fields.push_back(make_field("packet_sequence_state", ccsds_sequence_flags_name(sequence_flags), 0.78));
                 result.fields.push_back(make_field("packet_sequence_count", std::to_string(sequence_count), 0.80));
                 result.fields.push_back(make_field("packet_length_field", std::to_string(packet_length), 0.80));
+                result.fields.push_back(make_field("packet_declared_data_octets", std::to_string(packet_declared_data_octets), 0.78));
+                result.fields.push_back(make_field("packet_total_octets_estimate", std::to_string(packet_total_octets), 0.76));
+                result.fields.push_back(make_field("packet_octets_visible", std::to_string(packet_bytes_visible), 0.76));
+                result.fields.push_back(make_field(
+                    "packet_truncation_status",
+                    packet_bytes_visible >= packet_total_octets ? "complete_packet_visible" : "truncated_in_handoff",
+                    packet_bytes_visible >= packet_total_octets ? 0.78 : 0.66));
+                result.fields.push_back(make_field(
+                    "packet_header_preview_hex",
+                    bits_to_hex_string(bits, packet_header_offset, 48),
+                    0.76));
             } else {
                 result.fields.push_back(make_field("packet_header_status", "insufficient_bits", 0.62));
+                result.fields.push_back(make_field("packet_zone_status", "packet_header_truncated", 0.62));
             }
+        }
+        if (ocf_flag != 0U && available_bits(bits, frame_start) >= 80U) {
+            const std::size_t ocf_offset = bits.size() >= 32U ? bits.size() - 32U : 0U;
+            result.fields.push_back(make_field(
+                "ocf_trailer_preview_hex",
+                bits_to_hex_string(bits, ocf_offset, std::min<std::size_t>(32, bits.size() - ocf_offset)),
+                0.68));
         }
         result.note = "Parsed CCSDS transfer-frame primary header and exposed packet-header alignment hints after ASM synchronization.";
     } else {
@@ -1526,6 +1914,9 @@ FrameParseResult parse_dvb_bbheader(const TargetReport& report, const FrameSyncM
 
     const std::vector<int> header_prefix = slice_bits(report.protocol.handoff.hard_bits, match.bit_offset, 72);
     const bool crc_ok = header_prefix.size() == 72 && compute_dvb_bbheader_crc8(header_prefix) == crc8;
+    const std::string fecframe_hint = note_field_value(match.note, "fecframe_hint");
+    const std::string payload_coverage_hint = note_field_value(match.note, "payload_coverage");
+    const std::string soft_confidence_hint = note_field_value(match.note, "soft_confidence");
 
     result.payload_bit_offset = match.bit_offset + 80;
     result.payload_bit_length = std::min<std::size_t>(
@@ -1534,8 +1925,18 @@ FrameParseResult parse_dvb_bbheader(const TargetReport& report, const FrameSyncM
             ? report.protocol.handoff.hard_bits.size() - result.payload_bit_offset
             : 0);
 
+    const std::string stream_format = dvb_stream_format_name(ts_gs);
+    const std::string payload_fragment_status =
+        result.payload_bit_length >= static_cast<std::size_t>(dfl)
+            ? "full_data_field_visible"
+            : (result.payload_bit_length >= 8U ? "partial_data_field_visible" : "header_only");
+    const std::size_t payload_bytes_visible = result.payload_bit_length / 8U;
+    const std::size_t upl_bytes = upl / 8U;
+    const std::size_t syncd_visible_offset =
+        syncd != 0xFFFFU ? std::min<std::size_t>(syncd, result.payload_bit_length) : result.payload_bit_length;
+
     result.fields.push_back(make_field("matype1_ts_gs", std::to_string(ts_gs), 0.96));
-    result.fields.push_back(make_field("matype1_stream_format", dvb_stream_format_name(ts_gs), 0.96));
+    result.fields.push_back(make_field("matype1_stream_format", stream_format, 0.96));
     result.fields.push_back(make_field("matype1_sis_mis", std::to_string(sis_mis), 0.94));
     result.fields.push_back(make_field("matype1_ccm_acm", std::to_string(ccm_acm), 0.94));
     result.fields.push_back(make_field("matype1_issy_indicator", std::to_string(issyi), 0.92));
@@ -1549,11 +1950,80 @@ FrameParseResult parse_dvb_bbheader(const TargetReport& report, const FrameSyncM
     result.fields.push_back(make_field("syncd_bits", std::to_string(syncd), 0.90));
     result.fields.push_back(make_field("bbheader_crc8", format_hex(crc8, 2), 0.88));
     result.fields.push_back(make_field("bbheader_crc_valid", crc_ok ? "yes" : "no", crc_ok ? 0.98 : 0.20));
+    result.fields.push_back(make_field("input_stream_mode", sis_mis != 0U ? "multiple_input_stream" : "single_input_stream", 0.84));
+    result.fields.push_back(make_field("input_stream_identifier", std::to_string(matype2), 0.82));
+    result.fields.push_back(make_field("payload_bits_visible", std::to_string(result.payload_bit_length), 0.86));
+    result.fields.push_back(make_field("payload_bytes_visible", std::to_string(payload_bytes_visible), 0.84));
+    result.fields.push_back(make_field("payload_fragment_status", payload_fragment_status, 0.82));
+    result.fields.push_back(make_field("payload_fragment_coverage", payload_coverage_hint.empty() ? format_decimal(match.payload_coverage, 4) : payload_coverage_hint, 0.80));
+    result.fields.push_back(make_field("fecframe_length_hint", fecframe_hint.empty() ? (dfl >= 3072U ? "normal_or_long" : "short_or_burst") : fecframe_hint, 0.78));
+    result.fields.push_back(make_field("bbheader_soft_confidence", soft_confidence_hint.empty() ? format_decimal(match.confidence, 4) : soft_confidence_hint, 0.74));
+    result.fields.push_back(make_field("issy_status", issyi != 0U ? "issy_field_expected" : "issy_not_present", 0.76));
+    result.fields.push_back(make_field("null_packet_deletion_status", npd != 0U ? "null_packet_deletion_enabled" : "null_packet_deletion_disabled", 0.76));
+    result.fields.push_back(make_field(
+        "payload_preview_hex",
+        bits_to_hex_string(report.protocol.handoff.hard_bits, result.payload_bit_offset, std::min<std::size_t>(64, result.payload_bit_length)),
+        result.payload_bit_length >= 8U ? 0.74 : 0.30));
+
+    if (stream_format == "transport_stream") {
+        const std::size_t ts_slots_visible =
+            periodic_sync_slots_visible(result.payload_bit_length, syncd_visible_offset, upl);
+        const std::size_t ts_sync_matches = periodic_sync_matches(
+            report.protocol.handoff.hard_bits,
+            result.payload_bit_offset,
+            result.payload_bit_length,
+            syncd_visible_offset,
+            upl,
+            sync,
+            std::max<std::size_t>(1U, std::min<std::size_t>(ts_slots_visible, 4U)));
+        const std::string ts_sync_lock =
+            ts_slots_visible == 0U ? "sync_offset_out_of_view"
+                                   : (ts_sync_matches == 0U ? "no_sync_byte_visible"
+                                                            : (ts_sync_matches >= std::min<std::size_t>(ts_slots_visible, 2U)
+                                                                   ? "ts_sync_locked"
+                                                                   : "ts_sync_partial"));
+        result.fields.push_back(make_field("payload_next_stage", "MPEG_TS_packet_deframe", 0.84));
+        result.fields.push_back(make_field("ts_packet_length_bytes", std::to_string(upl_bytes), 0.84));
+        result.fields.push_back(make_field("ts_syncd_bits", std::to_string(syncd), 0.82));
+        result.fields.push_back(make_field("ts_packet_slots_visible", std::to_string(ts_slots_visible), 0.80));
+        result.fields.push_back(make_field("ts_sync_matches_visible", std::to_string(ts_sync_matches), 0.80));
+        result.fields.push_back(make_field("ts_sync_lock", ts_sync_lock, ts_sync_matches > 0U ? 0.82 : 0.54));
+    } else if (stream_format == "generic_packetized") {
+        const std::size_t packet_slots_visible =
+            upl > 0U ? periodic_sync_slots_visible(result.payload_bit_length, syncd_visible_offset, upl) : 0U;
+        const std::size_t packet_sync_matches = upl > 0U
+            ? periodic_sync_matches(
+                  report.protocol.handoff.hard_bits,
+                  result.payload_bit_offset,
+                  result.payload_bit_length,
+                  syncd_visible_offset,
+                  upl,
+                  sync,
+                  std::max<std::size_t>(1U, std::min<std::size_t>(packet_slots_visible, 3U)))
+            : 0U;
+        result.fields.push_back(make_field("payload_next_stage", "GenericPacket_or_GSE_deframe", 0.80));
+        result.fields.push_back(make_field("user_packet_length_bytes", std::to_string(upl_bytes), 0.80));
+        result.fields.push_back(make_field("user_packet_sync_matches_visible", std::to_string(packet_sync_matches), 0.76));
+        result.fields.push_back(make_field(
+            "user_packet_sync_status",
+            packet_slots_visible == 0U ? "sync_offset_out_of_view"
+                                       : (packet_sync_matches > 0U ? "packet_sync_visible" : "packet_sync_pending"),
+            packet_sync_matches > 0U ? 0.78 : 0.56));
+    } else if (stream_format == "generic_continuous") {
+        result.fields.push_back(make_field("payload_next_stage", "GenericContinuous_stream_handoff", 0.80));
+        result.fields.push_back(make_field("continuous_stream_fragment_bits", std::to_string(result.payload_bit_length), 0.78));
+        result.fields.push_back(make_field(
+            "continuous_stream_entry_status",
+            result.payload_bit_length >= 256U ? "continuous_fragment_ready" : "continuous_fragment_partial",
+            result.payload_bit_length >= 256U ? 0.78 : 0.58));
+    } else {
+        result.fields.push_back(make_field("payload_next_stage", "Reserved_stream_format", 0.40));
+    }
 
     result.success = crc_ok;
     result.note =
         crc_ok
-            ? "Parsed DVB-S2/S2X BBHEADER fields after CRC-validated header alignment."
+            ? "Parsed DVB-S2/S2X BBHEADER fields and exposed BBFRAME payload handoff state after CRC-validated header alignment."
             : "DVB BBHEADER matched, but the parser CRC recheck failed.";
     return result;
 }
