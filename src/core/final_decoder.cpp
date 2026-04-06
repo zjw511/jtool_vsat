@@ -383,6 +383,7 @@ void append_path_specific_fields(FinalDecodeResult& result, const TargetReport& 
         append_selected_field(result, report.frame_parse.fields, report, "draught_m", 0.74);
         append_selected_field(result, report.frame_parse.fields, report, "destination", 0.78);
         append_selected_field(result, report.frame_parse.fields, report, "station_type", 0.74);
+        append_selected_field(result, report.frame_parse.fields, report, "assigned_mode_flag", 0.72);
         append_selected_field(result, report.frame_parse.fields, report, "message_body_preview_hex", 0.70);
         break;
     case DecodePathType::CCSDSTransferFrame:
@@ -485,6 +486,10 @@ void append_path_specific_fields(FinalDecodeResult& result, const TargetReport& 
         append_selected_field(result, report.frame_parse.fields, report, "gps_lnav_time_of_week_s", 0.70);
         append_selected_field(result, report.frame_parse.fields, report, "gps_lnav_subframe_name", 0.70);
         append_selected_field(result, report.frame_parse.fields, report, "gps_lnav_how_state", 0.68);
+        append_selected_field(result, report.frame_parse.fields, report, "gps_lnav_words_visible", 0.68);
+        append_selected_field(result, report.frame_parse.fields, report, "gps_lnav_word3_hex", 0.66);
+        append_selected_field(result, report.frame_parse.fields, report, "gps_lnav_word4_hex", 0.64);
+        append_selected_field(result, report.frame_parse.fields, report, "gps_lnav_subframe_payload_hex", 0.64);
         append_selected_field(result, report.frame_parse.fields, report, "navigation_bit_window_hex", 0.70);
         break;
     case DecodePathType::OFDMBroadbandGrid:

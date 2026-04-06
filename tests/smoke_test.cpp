@@ -548,6 +548,57 @@ std::vector<int> build_ais_message24_part_b_bits(
     return message;
 }
 
+std::vector<int> build_ais_message19_bits(
+    unsigned repeat_indicator,
+    unsigned mmsi,
+    unsigned reserved,
+    unsigned speed_over_ground,
+    unsigned position_accuracy,
+    int longitude_raw,
+    int latitude_raw,
+    unsigned course_over_ground,
+    unsigned true_heading,
+    unsigned timestamp,
+    unsigned regional_reserved,
+    const std::string& vessel_name,
+    unsigned ship_type,
+    unsigned to_bow,
+    unsigned to_stern,
+    unsigned to_port,
+    unsigned to_starboard,
+    unsigned epfd_type,
+    unsigned raim,
+    unsigned dte,
+    unsigned assigned_mode) {
+    std::vector<int> message;
+    append_bits(message, bits_from_u32(19, 6));
+    append_bits(message, bits_from_u32(repeat_indicator, 2));
+    append_bits(message, bits_from_u32(mmsi, 30));
+    append_bits(message, bits_from_u32(reserved, 8));
+    append_bits(message, bits_from_u32(speed_over_ground, 10));
+    append_bits(message, bits_from_u32(position_accuracy, 1));
+    append_bits(message, bits_from_signed(longitude_raw, 28));
+    append_bits(message, bits_from_signed(latitude_raw, 27));
+    append_bits(message, bits_from_u32(course_over_ground, 12));
+    append_bits(message, bits_from_u32(true_heading, 9));
+    append_bits(message, bits_from_u32(timestamp, 6));
+    append_bits(message, bits_from_u32(regional_reserved, 4));
+    append_ais_sixbit_text(message, vessel_name, 20);
+    append_bits(message, bits_from_u32(ship_type, 8));
+    append_bits(message, bits_from_u32(to_bow, 9));
+    append_bits(message, bits_from_u32(to_stern, 9));
+    append_bits(message, bits_from_u32(to_port, 6));
+    append_bits(message, bits_from_u32(to_starboard, 6));
+    append_bits(message, bits_from_u32(epfd_type, 4));
+    append_bits(message, bits_from_u32(raim, 1));
+    append_bits(message, bits_from_u32(dte, 1));
+    append_bits(message, bits_from_u32(assigned_mode, 1));
+    if (message.size() < 312) {
+        message.resize(312, 0);
+    }
+    return message;
+}
+
 unsigned compute_dvb_bbheader_crc8(const std::vector<int>& bits72) {
     static const int polynomial[] = {1, 1, 1, 0, 1, 0, 1, 0, 1};
     if (bits72.size() != 72) {
@@ -1672,6 +1723,38 @@ int main() {
         }
 
         {
+            std::vector<int> bits = {1, 0, 0, 1};
+            append_bits(bits, alternating_bits(24, 0));
+            append_bits(bits, bits_from_u32(0x7E, 8));
+            append_bits(bits, build_ais_message19_bits(0, 412998877U, 0, 76, 1, 73500000, 22300000, 1250, 123, 35, 0, "COAST RUNNER", 60, 25, 14, 4, 5, 1, 1, 0, 1));
+            const auto report = make_frame_sync_target(
+                bits,
+                vsat::DecodePathType::AISGMSK,
+                vsat::FrameSyncStrategyType::BurstPreambleCorrelation,
+                312);
+            const auto frame_sync = synchronizer.synchronize(report);
+            if (!frame_sync.ready_for_decode ||
+                frame_sync.matches.empty() ||
+                frame_sync.matches.front().bit_offset != 4 ||
+                frame_sync.matches.front().decode_path != vsat::DecodePathType::AISGMSK) {
+                std::cerr << "Smoke test failed: frame synchronizer did not match AIS type-19 preamble/flag.\n";
+                return 1;
+            }
+            auto parsed_report = report;
+            parsed_report.frame_sync = frame_sync;
+            const auto frame_parse = frame_parser.parse(parsed_report);
+            if (!frame_parse.success ||
+                frame_field_value(frame_parse, "vessel_name") != "COAST RUNNER" ||
+                frame_field_value(frame_parse, "ship_type_hint") != "passenger" ||
+                frame_field_value(frame_parse, "station_type") != "ClassB_ExtendedPosition" ||
+                frame_field_value(frame_parse, "assigned_mode_flag") != "yes" ||
+                frame_field_value(frame_parse, "deep_decode_stage") != "ais_classb_extended_report_parsed") {
+                std::cerr << "Smoke test failed: AIS type-19 parser did not expose extended Class-B fields.\n";
+                return 1;
+            }
+        }
+
+        {
             std::vector<int> bits = {0, 1, 0, 1};
             append_bits(bits, alternating_bits(16, 1));
             append_bits(bits, bits_from_u32(0xA5C3F0, 24));
@@ -2020,7 +2103,7 @@ int main() {
             report.protocol.handoff.valid = true;
             append_bits(report.protocol.handoff.hard_bits, bits_from_u32(0x8BU << 22U, 30));
             append_bits(report.protocol.handoff.hard_bits, bits_from_u32((12345U << 13U) | (1U << 12U) | (3U << 8U), 30));
-            report.protocol.handoff.hard_bits.insert(report.protocol.handoff.hard_bits.end(), 60, 0);
+            report.protocol.handoff.hard_bits.insert(report.protocol.handoff.hard_bits.end(), 240, 0);
             report.protocol.handoff.bit_count = report.protocol.handoff.hard_bits.size();
             report.protocol.signal_matches.push_back(
                 {"GNSS_GPS_L1_Galileo_E1", "L1", vsat::ProtocolFamily::NavigationSpreadSpectrum, 0.0, 0.0, 0.92, "BPSK_spread", "RHCP", "navigation", ""});
@@ -2054,6 +2137,9 @@ int main() {
                 frame_field_value(frame_parse, "gps_lnav_subframe_name") != "Ephemeris_2" ||
                 frame_field_value(frame_parse, "gps_lnav_time_of_week_s") != "74070" ||
                 frame_field_value(frame_parse, "gps_lnav_how_state") != "how_word_locked" ||
+                frame_field_value(frame_parse, "gps_lnav_words_visible") != "10" ||
+                !has_frame_field(frame_parse, "gps_lnav_word3_hex") ||
+                !has_frame_field(frame_parse, "gps_lnav_subframe_payload_hex") ||
                 frame_field_value(frame_parse, "nav_word_alignment_state") != "gps_lnav_preamble_locked") {
                 std::cerr << "Smoke test failed: GNSS parser did not expose GPS LNAV word fields.\n";
                 return 1;
@@ -2607,6 +2693,8 @@ int main() {
             report.frame_parse.fields.push_back({"measurement_products_ready", "yes", 0.80});
             report.frame_parse.fields.push_back({"gps_lnav_preamble_valid", "yes", 0.80});
             report.frame_parse.fields.push_back({"gps_lnav_subframe_name", "Ephemeris_2", 0.78});
+            report.frame_parse.fields.push_back({"gps_lnav_words_visible", "10", 0.74});
+            report.frame_parse.fields.push_back({"gps_lnav_word3_hex", "0x12345678", 0.70});
             report.frame_parse.fields.push_back({"deep_decode_stage", "gnss_observables_ready", 0.84});
             report.frame_parse.fields.push_back({"deep_decode_scope", "gnss_tracking_observables", 0.80});
             report.frame_parse.fields.push_back({"deep_decode_contract", "gnss_measurement_handoff_ready", 0.78});
@@ -2621,6 +2709,7 @@ int main() {
                 final_field_value(final_decode, "top_prn_candidate") != "G12" ||
                 final_field_value(final_decode, "gps_lnav_preamble_valid") != "yes" ||
                 final_field_value(final_decode, "gps_lnav_subframe_name") != "Ephemeris_2" ||
+                final_field_value(final_decode, "gps_lnav_words_visible") != "10" ||
                 final_field_value(final_decode, "final_terminal_reason") != "gnss_observables_handoff_ready") {
                 std::cerr << "Smoke test failed: final decoder did not materialize GNSS deep result.\n";
                 return 1;

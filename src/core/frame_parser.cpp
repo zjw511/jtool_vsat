@@ -1340,6 +1340,98 @@ FrameParseResult parse_ais(const TargetReport& report, const FrameSyncMatch& mat
             result.payload_bit_offset = message_start + 168;
             result.payload_bit_length = available_bits(bits, result.payload_bit_offset);
             result.note = "Parsed AIS message header and Class-B position-report fields after preamble/flag synchronization.";
+        } else if (message_type == 19U && message_available_bits >= 312U) {
+            unsigned reserved = 0;
+            unsigned sog = 0;
+            unsigned position_accuracy = 0;
+            int longitude_raw = 0;
+            int latitude_raw = 0;
+            unsigned cog = 0;
+            unsigned true_heading = 0;
+            unsigned timestamp = 0;
+            unsigned regional_reserved = 0;
+            unsigned ship_type = 0;
+            unsigned dimension_to_bow = 0;
+            unsigned dimension_to_stern = 0;
+            unsigned dimension_to_port = 0;
+            unsigned dimension_to_starboard = 0;
+            unsigned epfd_type = 0;
+            unsigned raim = 0;
+            unsigned dte = 0;
+            unsigned assigned_mode = 0;
+            const std::string vessel_name = read_ais_sixbit_text(bits, message_start + 143, 20);
+            if (read_bits(bits, message_start + 38, 8, reserved) &&
+                read_bits(bits, message_start + 46, 10, sog) &&
+                read_bits(bits, message_start + 56, 1, position_accuracy) &&
+                read_signed_bits(bits, message_start + 57, 28, longitude_raw) &&
+                read_signed_bits(bits, message_start + 85, 27, latitude_raw) &&
+                read_bits(bits, message_start + 112, 12, cog) &&
+                read_bits(bits, message_start + 124, 9, true_heading) &&
+                read_bits(bits, message_start + 133, 6, timestamp) &&
+                read_bits(bits, message_start + 139, 4, regional_reserved) &&
+                read_bits(bits, message_start + 263, 8, ship_type) &&
+                read_bits(bits, message_start + 271, 9, dimension_to_bow) &&
+                read_bits(bits, message_start + 280, 9, dimension_to_stern) &&
+                read_bits(bits, message_start + 289, 6, dimension_to_port) &&
+                read_bits(bits, message_start + 295, 6, dimension_to_starboard) &&
+                read_bits(bits, message_start + 301, 4, epfd_type) &&
+                read_bits(bits, message_start + 305, 1, raim) &&
+                read_bits(bits, message_start + 306, 1, dte) &&
+                read_bits(bits, message_start + 307, 1, assigned_mode)) {
+                const bool longitude_valid = std::abs(longitude_raw) <= 108600000;
+                const bool latitude_valid = std::abs(latitude_raw) <= 54600000;
+                result.fields.push_back(make_field("reserved_state", format_hex(reserved, 2), 0.70));
+                result.fields.push_back(make_field("speed_over_ground_raw", std::to_string(sog), 0.80));
+                result.fields.push_back(make_field(
+                    "speed_over_ground_knots",
+                    sog < 1023U ? format_decimal(static_cast<double>(sog) / 10.0, 1) : "not_available",
+                    sog < 1023U ? 0.82 : 0.54));
+                result.fields.push_back(make_field("position_accuracy", std::to_string(position_accuracy), 0.80));
+                result.fields.push_back(make_field(
+                    "longitude_deg",
+                    longitude_valid ? format_decimal(static_cast<double>(longitude_raw) / 600000.0, 6) : "not_available",
+                    longitude_valid ? 0.84 : 0.50));
+                result.fields.push_back(make_field(
+                    "latitude_deg",
+                    latitude_valid ? format_decimal(static_cast<double>(latitude_raw) / 600000.0, 6) : "not_available",
+                    latitude_valid ? 0.84 : 0.50));
+                result.fields.push_back(make_field("course_over_ground_raw", std::to_string(cog), 0.78));
+                result.fields.push_back(make_field(
+                    "course_over_ground_deg",
+                    cog < 3600U ? format_decimal(static_cast<double>(cog) / 10.0, 1) : "not_available",
+                    cog < 3600U ? 0.78 : 0.52));
+                result.fields.push_back(make_field("true_heading", std::to_string(true_heading), 0.78));
+                result.fields.push_back(make_field("timestamp_second", std::to_string(timestamp), 0.78));
+                result.fields.push_back(make_field("regional_reserved", std::to_string(regional_reserved), 0.70));
+                result.fields.push_back(make_field("vessel_name", vessel_name.empty() ? "Unknown" : vessel_name, vessel_name.empty() ? 0.40 : 0.82));
+                result.fields.push_back(make_field("ship_type_code", std::to_string(ship_type), 0.80));
+                result.fields.push_back(make_field("ship_type_hint", ais_ship_type_name(ship_type), 0.78));
+                result.fields.push_back(make_field("dimension_to_bow_m", std::to_string(dimension_to_bow), 0.78));
+                result.fields.push_back(make_field("dimension_to_stern_m", std::to_string(dimension_to_stern), 0.78));
+                result.fields.push_back(make_field("dimension_to_port_m", std::to_string(dimension_to_port), 0.76));
+                result.fields.push_back(make_field("dimension_to_starboard_m", std::to_string(dimension_to_starboard), 0.76));
+                result.fields.push_back(make_field("epfd_type", std::to_string(epfd_type), 0.76));
+                result.fields.push_back(make_field("epfd_type_hint", ais_epfd_name(epfd_type), 0.74));
+                result.fields.push_back(make_field("raim_flag", std::to_string(raim), 0.72));
+                result.fields.push_back(make_field("data_terminal_ready", dte == 0U ? "yes" : "no", 0.72));
+                result.fields.push_back(make_field("assigned_mode_flag", yes_no(assigned_mode != 0U), 0.72));
+                result.fields.push_back(make_field("position_report_class", "ClassB_Extended", 0.84));
+                result.fields.push_back(make_field("station_type", "ClassB_ExtendedPosition", 0.82));
+                result.fields.push_back(make_field(
+                    "position_status",
+                    longitude_valid && latitude_valid ? "position_valid" : "position_not_available",
+                    longitude_valid && latitude_valid ? 0.82 : 0.52));
+            }
+            append_deep_decode_fields(
+                result,
+                "ais_classb_extended_report_parsed",
+                "ais_classb_extended_navigation_message",
+                "ais_vessel_registry_ready",
+                true,
+                0.82);
+            result.payload_bit_offset = message_start + 312U;
+            result.payload_bit_length = available_bits(bits, result.payload_bit_offset);
+            result.note = "Parsed AIS message type 19 extended Class-B position fields after preamble/flag synchronization.";
         } else if (message_type == 5U && message_available_bits >= 424U) {
             unsigned ais_version = 0;
             unsigned imo_number = 0;
@@ -2433,6 +2525,33 @@ FrameParseResult parse_navigation_acquisition(const TargetReport& report, const 
                 "gps_lnav_how_state",
                 preamble_valid ? "how_word_locked" : "how_word_candidate",
                 preamble_valid ? 0.74 : 0.56));
+            const std::size_t lnav_visible_bits = available_bits(report.protocol.handoff.hard_bits, result.payload_bit_offset);
+            const std::size_t lnav_visible_words = std::min<std::size_t>(10U, lnav_visible_bits / 30U);
+            result.fields.push_back(make_field("gps_lnav_words_visible", std::to_string(lnav_visible_words), lnav_visible_words >= 2U ? 0.72 : 0.54));
+            if (lnav_visible_words >= 3U) {
+                result.fields.push_back(make_field(
+                    "gps_lnav_word3_hex",
+                    bits_to_hex_string(report.protocol.handoff.hard_bits, result.payload_bit_offset + 60U, 30U),
+                    0.68));
+            }
+            if (lnav_visible_words >= 4U) {
+                result.fields.push_back(make_field(
+                    "gps_lnav_word4_hex",
+                    bits_to_hex_string(report.protocol.handoff.hard_bits, result.payload_bit_offset + 90U, 30U),
+                    0.66));
+            }
+            if (lnav_visible_words >= 5U) {
+                result.fields.push_back(make_field(
+                    "gps_lnav_word5_hex",
+                    bits_to_hex_string(report.protocol.handoff.hard_bits, result.payload_bit_offset + 120U, 30U),
+                    0.64));
+            }
+            if (lnav_visible_words >= 10U) {
+                result.fields.push_back(make_field(
+                    "gps_lnav_subframe_payload_hex",
+                    bits_to_hex_string(report.protocol.handoff.hard_bits, result.payload_bit_offset + 60U, 240U),
+                    0.66));
+            }
         }
     }
     result.fields.push_back(make_field(
