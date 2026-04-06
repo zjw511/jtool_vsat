@@ -232,6 +232,21 @@ std::string mpeg_stream_type_name(unsigned stream_type) {
     }
 }
 
+std::string gse_protocol_type_name(unsigned protocol_type) {
+    switch (protocol_type) {
+    case 0x0800:
+        return "IPv4";
+    case 0x86DD:
+        return "IPv6";
+    case 0x8847:
+        return "MPLS_Unicast";
+    case 0x8848:
+        return "MPLS_Multicast";
+    default:
+        return "Unknown";
+    }
+}
+
 std::string infer_navigation_band(double center_frequency_hz) {
     if (center_frequency_hz >= 1570.0e6 && center_frequency_hz <= 1585.0e6) {
         return "L1_E1_B1";
@@ -1731,6 +1746,24 @@ FrameParseResult parse_cospas(const TargetReport& report, const FrameSyncMatch& 
             bits_to_hex_string(report.protocol.handoff.hard_bits, result.payload_bit_offset + 16U, 16),
             0.76));
     }
+    if (result.payload_bit_length >= 48U) {
+        result.fields.push_back(make_field(
+            "beacon_identity_fragment_hex",
+            bits_to_hex_string(report.protocol.handoff.hard_bits, result.payload_bit_offset, 48),
+            0.78));
+    }
+    if (result.payload_bit_length >= 60U) {
+        result.fields.push_back(make_field(
+            "beacon_identity_fragment_15hex",
+            bits_to_hex_string(report.protocol.handoff.hard_bits, result.payload_bit_offset, 60),
+            0.76));
+    }
+    if (result.payload_bit_length >= 32U) {
+        result.fields.push_back(make_field(
+            "beacon_word_pair_signature",
+            bits_to_hex_string(report.protocol.handoff.hard_bits, result.payload_bit_offset, 32),
+            0.74));
+    }
     result.fields.push_back(make_field("sync_marker_pattern", match.pattern_name, 0.90));
     append_deep_decode_fields(
         result,
@@ -2388,10 +2421,18 @@ FrameParseResult parse_navigation_acquisition(const TargetReport& report, const 
             result.fields.push_back(make_field("gps_lnav_tlm_word_hex", format_hex(tlm_word, 8), 0.74));
             result.fields.push_back(make_field("gps_lnav_how_word_hex", format_hex(how_word, 8), 0.74));
             result.fields.push_back(make_field("gps_lnav_tow_count", std::to_string(tow_count), 0.72));
+            result.fields.push_back(make_field(
+                "gps_lnav_time_of_week_s",
+                std::to_string(static_cast<unsigned>(tow_count * 6U)),
+                0.70));
             result.fields.push_back(make_field("gps_lnav_alert_flag", yes_no(alert_flag != 0U), 0.70));
             result.fields.push_back(make_field("gps_lnav_antispoof_flag", yes_no(antispoof_flag != 0U), 0.70));
             result.fields.push_back(make_field("gps_lnav_subframe_id", std::to_string(subframe_id), 0.72));
             result.fields.push_back(make_field("gps_lnav_subframe_name", gps_lnav_subframe_name(subframe_id), 0.70));
+            result.fields.push_back(make_field(
+                "gps_lnav_how_state",
+                preamble_valid ? "how_word_locked" : "how_word_candidate",
+                preamble_valid ? 0.74 : 0.56));
         }
     }
     result.fields.push_back(make_field(
@@ -3009,6 +3050,7 @@ FrameParseResult parse_dvb_bbheader(const TargetReport& report, const FrameSyncM
                     unsigned gse_protocol_type = 0;
                     if (read_bits(report.protocol.handoff.hard_bits, result.payload_bit_offset + 16U, 16U, gse_protocol_type)) {
                         result.fields.push_back(make_field("gse_protocol_type_hex", format_hex(gse_protocol_type, 4), 0.68));
+                        result.fields.push_back(make_field("gse_protocol_type_name", gse_protocol_type_name(gse_protocol_type), 0.66));
                     }
                 }
                 dvb_deep_stage = "gse_header_fragment_parsed";

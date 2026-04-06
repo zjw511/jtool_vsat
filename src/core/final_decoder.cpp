@@ -427,6 +427,7 @@ void append_path_specific_fields(FinalDecodeResult& result, const TargetReport& 
         append_selected_field(result, report.frame_parse.fields, report, "gse_candidate_state", 0.72);
         append_selected_field(result, report.frame_parse.fields, report, "gse_packet_state", 0.72);
         append_selected_field(result, report.frame_parse.fields, report, "gse_protocol_type_hex", 0.70);
+        append_selected_field(result, report.frame_parse.fields, report, "gse_protocol_type_name", 0.68);
         append_selected_field(result, report.frame_parse.fields, report, "payload_preview_hex", 0.74);
         break;
     case DecodePathType::TTandCBurst:
@@ -446,6 +447,9 @@ void append_path_specific_fields(FinalDecodeResult& result, const TargetReport& 
         append_selected_field(result, report.frame_parse.fields, report, "burst_payload_bits_available", 0.80);
         append_selected_field(result, report.frame_parse.fields, report, "burst_word0_hex", 0.78);
         append_selected_field(result, report.frame_parse.fields, report, "burst_word1_hex", 0.76);
+        append_selected_field(result, report.frame_parse.fields, report, "beacon_identity_fragment_hex", 0.76);
+        append_selected_field(result, report.frame_parse.fields, report, "beacon_identity_fragment_15hex", 0.74);
+        append_selected_field(result, report.frame_parse.fields, report, "beacon_word_pair_signature", 0.72);
         append_selected_field(result, report.frame_parse.fields, report, "burst_tail_fragment_hex", 0.74);
         append_selected_field(result, report.frame_parse.fields, report, "burst_fragment_hex", 0.74);
         break;
@@ -478,7 +482,9 @@ void append_path_specific_fields(FinalDecodeResult& result, const TargetReport& 
         append_selected_field(result, report.frame_parse.fields, report, "nav_word_alignment_state", 0.72);
         append_selected_field(result, report.frame_parse.fields, report, "gps_lnav_preamble_valid", 0.72);
         append_selected_field(result, report.frame_parse.fields, report, "gps_lnav_tow_count", 0.70);
+        append_selected_field(result, report.frame_parse.fields, report, "gps_lnav_time_of_week_s", 0.70);
         append_selected_field(result, report.frame_parse.fields, report, "gps_lnav_subframe_name", 0.70);
+        append_selected_field(result, report.frame_parse.fields, report, "gps_lnav_how_state", 0.68);
         append_selected_field(result, report.frame_parse.fields, report, "navigation_bit_window_hex", 0.70);
         break;
     case DecodePathType::OFDMBroadbandGrid:
