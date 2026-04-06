@@ -259,6 +259,79 @@ std::string protocol_field_value(const TargetReport& report, const std::string& 
     return latest_field_value(report.protocol.summary_fields, name);
 }
 
+std::string normalize_hint_value(std::string value) {
+    const std::string whitespace = " \t\r\n";
+    std::size_t begin = value.find_first_not_of(whitespace);
+    if (begin == std::string::npos) {
+        return "";
+    }
+    std::size_t end = value.find_last_not_of(whitespace);
+    value = value.substr(begin, end - begin + 1);
+    const std::size_t paren = value.find('(');
+    if (paren != std::string::npos) {
+        value.resize(paren);
+        end = value.find_last_not_of(whitespace);
+        if (end != std::string::npos) {
+            value = value.substr(0, end + 1);
+        }
+    }
+    while (!value.empty() && value.back() == '.') {
+        value.pop_back();
+    }
+    end = value.find_last_not_of(whitespace);
+    if (end != std::string::npos) {
+        value = value.substr(0, end + 1);
+    }
+    begin = value.find_first_not_of(whitespace);
+    if (begin == std::string::npos) {
+        return "";
+    }
+    end = value.find_last_not_of(whitespace);
+    return value.substr(begin, end - begin + 1);
+}
+
+double parse_hint_double(const std::string& raw_value) {
+    const std::string normalized = normalize_hint_value(raw_value);
+    if (normalized.empty()) {
+        return 0.0;
+    }
+    try {
+        return std::stod(normalized);
+    } catch (...) {
+        return 0.0;
+    }
+}
+
+std::size_t parse_hint_size(const std::string& raw_value) {
+    const std::string normalized = normalize_hint_value(raw_value);
+    if (normalized.empty()) {
+        return 0;
+    }
+    try {
+        return static_cast<std::size_t>(std::stoull(normalized));
+    } catch (...) {
+        return 0;
+    }
+}
+
+std::string note_field_value(const std::string& note, const std::string& key) {
+    const std::string token = key + "=";
+    const std::size_t pos = note.find(token);
+    if (pos == std::string::npos) {
+        return "";
+    }
+    const std::size_t value_start = pos + token.size();
+    std::size_t value_end = note.find(',', value_start);
+    if (value_end == std::string::npos) {
+        value_end = note.find('.', value_start);
+    }
+    if (value_end == std::string::npos) {
+        value_end = note.size();
+    }
+    std::string value = note.substr(value_start, value_end - value_start);
+    return normalize_hint_value(value);
+}
+
 std::string infer_navigation_constellation_hint(
     const std::string& signal_system_hint,
     const std::string& navigation_band) {
@@ -1069,12 +1142,96 @@ FrameParseResult parse_navigation_acquisition(const TargetReport& report, const 
                                                 : (!protocol_field_value(report, "code_period_hint_ms").empty()
                                                        ? protocol_field_value(report, "code_period_hint_ms")
                                                        : format_decimal(infer_navigation_code_period_hint_ms(navigation_band), 3));
+    const std::string prn_search_set_refined = normalize_hint_value(protocol_field_value(report, "prn_search_set_refined"));
+    const std::string prn_search_set_base = normalize_hint_value(protocol_field_value(report, "prn_search_set"));
+    const std::string prn_search_set_note = note_field_value(match.note, "prn_search_set");
+    const std::string prn_search_set = !prn_search_set_refined.empty()
+                                           ? prn_search_set_refined
+                                           : (!prn_search_set_base.empty() ? prn_search_set_base : prn_search_set_note);
+    const std::string prn_candidate_count_refined =
+        normalize_hint_value(protocol_field_value(report, "prn_candidate_count_hint_refined"));
+    const std::string prn_candidate_count_base =
+        normalize_hint_value(protocol_field_value(report, "prn_candidate_count_hint"));
+    const std::string prn_candidate_count_note = note_field_value(match.note, "prn_candidate_count");
+    const std::string prn_candidate_count =
+        !prn_candidate_count_refined.empty()
+            ? prn_candidate_count_refined
+            : (!prn_candidate_count_base.empty() ? prn_candidate_count_base : prn_candidate_count_note);
+    const std::string doppler_bin_step_refined =
+        normalize_hint_value(protocol_field_value(report, "doppler_bin_step_hz_refined"));
+    const std::string doppler_bin_step =
+        !doppler_bin_step_refined.empty()
+            ? doppler_bin_step_refined
+            : note_field_value(match.note, "doppler_bin_step_hz");
+    const std::string estimated_doppler_bins_refined =
+        normalize_hint_value(protocol_field_value(report, "estimated_doppler_bins_refined"));
+    const std::string estimated_doppler_bins_note = note_field_value(match.note, "estimated_doppler_bins");
+    const std::string estimated_doppler_bins =
+        !estimated_doppler_bins_refined.empty()
+            ? estimated_doppler_bins_refined
+            : estimated_doppler_bins_note;
+    const std::string code_phase_step_refined =
+        normalize_hint_value(protocol_field_value(report, "code_phase_step_chips_refined"));
+    const std::string code_phase_step =
+        !code_phase_step_refined.empty()
+            ? code_phase_step_refined
+            : note_field_value(match.note, "code_phase_step_chips");
+    const std::string estimated_code_phase_bins_refined =
+        normalize_hint_value(protocol_field_value(report, "estimated_code_phase_bins_refined"));
+    const std::string estimated_code_phase_bins_note = note_field_value(match.note, "estimated_code_phase_bins");
+    const std::string estimated_code_phase_bins =
+        !estimated_code_phase_bins_refined.empty()
+            ? estimated_code_phase_bins_refined
+            : estimated_code_phase_bins_note;
+    const std::string capture_window_refined = normalize_hint_value(protocol_field_value(report, "capture_window_ms_refined"));
+    const std::string capture_window_base = normalize_hint_value(protocol_field_value(report, "capture_window_ms"));
+    const std::string capture_window_note = note_field_value(match.note, "capture_window_ms");
+    const std::string capture_window_ms =
+        !capture_window_refined.empty()
+            ? capture_window_refined
+            : (!capture_window_base.empty() ? capture_window_base : capture_window_note);
+    const std::string top_prn_candidate = note_field_value(match.note, "coarse_prn_candidate");
+    const std::string secondary_prn_candidate = note_field_value(match.note, "secondary_prn_candidate");
+    const std::string capture_result_state = note_field_value(match.note, "capture_result_state");
+    const std::string tracking_handoff_state = note_field_value(match.note, "tracking_handoff_state");
+    const std::string capture_quality = note_field_value(match.note, "acquisition_quality");
+    const std::size_t prn_candidate_count_value = parse_hint_size(prn_candidate_count);
+    const std::string prn_candidate_count_label =
+        prn_candidate_count_value > 0 ? std::to_string(prn_candidate_count_value) : "0";
+    const double doppler_bin_step_value = parse_hint_double(doppler_bin_step);
+    const std::string doppler_bin_step_label =
+        doppler_bin_step_value > 0.0 ? format_decimal(doppler_bin_step_value, 1)
+                                     : (doppler_bin_step.empty() ? "0" : doppler_bin_step);
+    const std::size_t estimated_doppler_bins_value = parse_hint_size(estimated_doppler_bins);
+    const std::string estimated_doppler_bins_label =
+        estimated_doppler_bins_value > 0 ? std::to_string(estimated_doppler_bins_value) : "0";
+    const double code_phase_step_value = parse_hint_double(code_phase_step);
+    const std::string code_phase_step_label =
+        code_phase_step_value > 0.0 ? format_decimal(code_phase_step_value, 2)
+                                    : (code_phase_step.empty() ? "0" : code_phase_step);
+    const std::size_t estimated_code_phase_bins_value = parse_hint_size(estimated_code_phase_bins);
+    const std::string estimated_code_phase_bins_label =
+        estimated_code_phase_bins_value > 0 ? std::to_string(estimated_code_phase_bins_value) : "0";
+    const double capture_window_ms_value = parse_hint_double(capture_window_ms);
+    const std::string capture_window_ms_label =
+        capture_window_ms_value > 0.0 ? format_decimal(capture_window_ms_value, 1)
+                                      : (capture_window_ms.empty() ? "0" : capture_window_ms);
+    const double acquisition_score = navigation_acquisition_score(report, match, has_iq);
+    const double capture_quality_value =
+        capture_quality.empty() ? acquisition_score : parse_hint_double(capture_quality);
+    const std::string capture_quality_label = format_decimal(capture_quality_value, 4);
+    const std::string capture_result_state_label =
+        capture_result_state.empty() ? "coarse_capture_candidate" : capture_result_state;
+    const std::string tracking_handoff_state_label =
+        tracking_handoff_state.empty() ? "tracking_refine_needed" : tracking_handoff_state;
+    const bool coarse_capture_ready_flag =
+        capture_result_state_label == "coarse_capture_ready" ||
+        tracking_handoff_state_label == "tracking_handoff_ready";
     const std::string handoff_readiness = infer_navigation_handoff_readiness(
         match,
         has_iq,
         report.protocol.handoff.valid,
         report.protocol.handoff.bit_count);
-    const double acquisition_score = navigation_acquisition_score(report, match, has_iq);
     const std::string acquisition_grade = infer_navigation_acquisition_grade(acquisition_score);
     const std::string acquisition_stage =
         (match.success && match.confidence >= 0.70)
@@ -1156,13 +1313,65 @@ FrameParseResult parse_navigation_acquisition(const TargetReport& report, const 
         search_profile,
         0.74));
     result.fields.push_back(make_field(
+        "prn_search_set",
+        prn_search_set.empty() ? "Unknown" : prn_search_set,
+        prn_search_set.empty() ? 0.20 : 0.76));
+    result.fields.push_back(make_field(
+        "prn_candidate_count",
+        prn_candidate_count_label,
+        prn_candidate_count.empty() ? 0.20 : 0.72));
+    result.fields.push_back(make_field(
+        "top_prn_candidate",
+        top_prn_candidate.empty() ? "Unknown" : top_prn_candidate,
+        top_prn_candidate.empty() ? 0.20 : 0.68));
+    result.fields.push_back(make_field(
+        "secondary_prn_candidate",
+        secondary_prn_candidate.empty() ? "Unknown" : secondary_prn_candidate,
+        secondary_prn_candidate.empty() ? 0.20 : 0.64));
+    result.fields.push_back(make_field(
         "code_period_hint_ms",
         code_period_hint_ms,
         0.72));
     result.fields.push_back(make_field(
+        "doppler_bin_step_hz",
+        doppler_bin_step_label,
+        doppler_bin_step.empty() ? 0.20 : 0.70));
+    result.fields.push_back(make_field(
+        "estimated_doppler_bins",
+        estimated_doppler_bins_label,
+        estimated_doppler_bins.empty() ? 0.20 : 0.68));
+    result.fields.push_back(make_field(
+        "code_phase_step_chips",
+        code_phase_step_label,
+        code_phase_step.empty() ? 0.20 : 0.68));
+    result.fields.push_back(make_field(
+        "estimated_code_phase_bins",
+        estimated_code_phase_bins_label,
+        estimated_code_phase_bins.empty() ? 0.20 : 0.68));
+    result.fields.push_back(make_field(
+        "capture_window_ms",
+        capture_window_ms_label,
+        capture_window_ms.empty() ? 0.20 : 0.70));
+    result.fields.push_back(make_field(
         "handoff_readiness",
         handoff_readiness,
         (has_iq || report.protocol.handoff.valid) ? 0.74 : 0.30));
+    result.fields.push_back(make_field(
+        "capture_result_state",
+        capture_result_state_label,
+        capture_result_state.empty() ? 0.48 : 0.76));
+    result.fields.push_back(make_field(
+        "tracking_handoff_state",
+        tracking_handoff_state_label,
+        tracking_handoff_state.empty() ? 0.46 : 0.74));
+    result.fields.push_back(make_field(
+        "capture_quality",
+        capture_quality_label,
+        0.72));
+    result.fields.push_back(make_field(
+        "coarse_capture_ready",
+        coarse_capture_ready_flag ? "yes" : "no",
+        0.74));
     result.fields.push_back(make_field(
         "acquisition_grade",
         acquisition_grade,
@@ -1189,7 +1398,8 @@ FrameParseResult parse_navigation_acquisition(const TargetReport& report, const 
     }
 
     result.note =
-        "Prepared GNSS acquisition-stage metadata (code phase/Doppler search and handoff readiness); "
+        "Prepared GNSS acquisition-stage metadata (code phase/Doppler search and handoff readiness) "
+        "along with structured coarse capture details (PRN search/doppler/code-phase bins, capture windows, and states) extracted from the frame-sync entry; "
         "scope excludes full PRN tracking loop closure and navigation-message decode.";
     return result;
 }

@@ -2,6 +2,7 @@
 #include "vsat/core/signal_catalog.h"
 
 #include <algorithm>
+#include <cmath>
 #include <iomanip>
 #include <sstream>
 #include <string>
@@ -197,6 +198,25 @@ std::string navigation_message_family_hint_from_band(const std::string& band_fam
     return "GNSS_navigation_message_family";
 }
 
+std::string navigation_constellation_group_from_hint(const std::string& constellation_hint) {
+    if (contains_text(constellation_hint, "Glonass")) {
+        return "Glonass";
+    }
+    if (contains_text(constellation_hint, "BeiDou")) {
+        return "BeiDou";
+    }
+    if (contains_text(constellation_hint, "Galileo") && contains_text(constellation_hint, "GPS")) {
+        return "GPS_Galileo";
+    }
+    if (contains_text(constellation_hint, "Galileo")) {
+        return "Galileo";
+    }
+    if (contains_text(constellation_hint, "GPS")) {
+        return "GPS";
+    }
+    return "Mixed_GNSS";
+}
+
 std::string navigation_search_profile_from_observation(
     const TargetReport& report,
     const std::string& band_family) {
@@ -223,6 +243,167 @@ std::string navigation_search_profile_from_observation(
         return "assisted_low_rate_navigation_search";
     }
     return "baseline_prn_code_doppler_search";
+}
+
+std::string navigation_capture_mode_from_band(const std::string& band_family) {
+    if (band_family == "GLONASS_L1") {
+        return "fdma_channelized_capture";
+    }
+    if (band_family == "L5_E5") {
+        return "pilot_assisted_wideband_capture";
+    }
+    if (band_family == "B2" || band_family == "B3") {
+        return "beidou_dual_component_capture";
+    }
+    if (band_family == "L2") {
+        return "assisted_legacy_code_capture";
+    }
+    if (band_family == "L1_E1_B1_overlap" || band_family == "B1") {
+        return "multi_constellation_l1_overlap_capture";
+    }
+    return "multi_constellation_capture";
+}
+
+std::string navigation_prn_search_set_from_context(
+    const std::string& constellation_hint,
+    const std::string& band_family) {
+    if (contains_text(constellation_hint, "Glonass")) {
+        return "glonass_slot_1_24_fdma";
+    }
+    if (contains_text(constellation_hint, "BeiDou") || band_family == "B1" ||
+        band_family == "B2" || band_family == "B3") {
+        if (band_family == "B1") {
+            return "beidou_prn_1_63_b1";
+        }
+        if (band_family == "B2") {
+            return "beidou_prn_1_63_b2";
+        }
+        if (band_family == "B3") {
+            return "beidou_prn_1_63_b3";
+        }
+        return "beidou_prn_1_63";
+    }
+    if (contains_text(constellation_hint, "GPS") && contains_text(constellation_hint, "Galileo")) {
+        if (band_family == "L5_E5") {
+            return "gps_l5_1_32_plus_galileo_e5_1_36";
+        }
+        return "gps_l1_1_32_plus_galileo_e1_1_36";
+    }
+    if (contains_text(constellation_hint, "GPS")) {
+        if (band_family == "L2") {
+            return "gps_prn_1_32_l2c";
+        }
+        if (band_family == "L5_E5") {
+            return "gps_prn_1_32_l5";
+        }
+        return "gps_prn_1_32_l1ca";
+    }
+    if (contains_text(constellation_hint, "Galileo")) {
+        return band_family == "L5_E5" ? "galileo_prn_1_36_e5" : "galileo_prn_1_36_e1";
+    }
+    if (band_family == "L1_E1_B1_overlap") {
+        return "multi_gnss_prn_1_64_l1e1b1";
+    }
+    if (band_family == "L5_E5") {
+        return "multi_gnss_prn_1_64_l5e5";
+    }
+    return "mixed_gnss_prn_1_64";
+}
+
+std::size_t navigation_prn_candidate_count_from_context(
+    const std::string& constellation_hint,
+    const std::string& band_family) {
+    if (contains_text(constellation_hint, "Glonass")) {
+        return 24U;
+    }
+    if (contains_text(constellation_hint, "BeiDou") || band_family == "B1" ||
+        band_family == "B2" || band_family == "B3") {
+        return 63U;
+    }
+    if (contains_text(constellation_hint, "GPS") && contains_text(constellation_hint, "Galileo")) {
+        return 68U;
+    }
+    if (contains_text(constellation_hint, "Galileo")) {
+        return 36U;
+    }
+    if (contains_text(constellation_hint, "GPS")) {
+        return 32U;
+    }
+    return 64U;
+}
+
+double navigation_doppler_bin_step_hz_from_band(const std::string& band_family) {
+    if (band_family == "L5_E5" || band_family == "B2" || band_family == "B3") {
+        return 125.0;
+    }
+    if (band_family == "GLONASS_L1") {
+        return 250.0;
+    }
+    return 200.0;
+}
+
+double navigation_code_phase_step_chips_from_band(const std::string& band_family) {
+    if (band_family == "GLONASS_L1") {
+        return 0.5;
+    }
+    if (band_family == "L5_E5" || band_family == "B2" || band_family == "B3") {
+        return 2.0;
+    }
+    return 1.0;
+}
+
+std::size_t navigation_estimated_doppler_bins(double search_window_hz, double bin_step_hz) {
+    const double bounded_step = std::max(25.0, bin_step_hz);
+    return static_cast<std::size_t>(std::max(
+        1.0,
+        std::ceil((2.0 * std::max(0.0, search_window_hz)) / bounded_step) + 1.0));
+}
+
+std::size_t navigation_estimated_code_phase_bins(
+    const std::string& band_family,
+    double bandwidth_hz,
+    double code_phase_step_chips) {
+    double base_span = 1023.0;
+    if (band_family == "GLONASS_L1") {
+        base_span = 511.0;
+    } else if (band_family == "L5_E5") {
+        base_span = bandwidth_hz >= 30.0e6 ? 10230.0 : 4092.0;
+    } else if (band_family == "B2" || band_family == "B3") {
+        base_span = 10230.0;
+    } else if (band_family == "B1") {
+        base_span = 2046.0;
+    } else if (band_family == "L1_E1_B1_overlap") {
+        base_span = bandwidth_hz >= 20.0e6 ? 4092.0 : 2046.0;
+    }
+    return static_cast<std::size_t>(std::max(1.0, std::ceil(base_span / std::max(0.5, code_phase_step_chips))));
+}
+
+double navigation_capture_window_ms(
+    const std::string& acquisition_priority,
+    double code_period_hint_ms,
+    const std::string& band_family) {
+    double periods = 2.0;
+    if (acquisition_priority == "high") {
+        periods = 8.0;
+    } else if (acquisition_priority == "medium") {
+        periods = 4.0;
+    }
+    if (band_family == "GLONASS_L1") {
+        periods += 1.0;
+    }
+    return std::max(1.0, code_period_hint_ms * periods);
+}
+
+std::string navigation_capture_target_state(
+    const std::string& acquisition_priority,
+    std::size_t handoff_bits) {
+    if (acquisition_priority == "high" && handoff_bits >= 256U) {
+        return "coarse_capture_ready";
+    }
+    if (acquisition_priority != "low" || handoff_bits >= 96U) {
+        return "coarse_capture_candidate";
+    }
+    return "search_grid_expand";
 }
 
 std::string navigation_catalog_band_family(const std::string& system_name) {
@@ -771,6 +952,29 @@ ProtocolParseResult parse_navigation_candidate(
             : ((report.demodulation.quality_score >= 0.40 || handoff.bit_count >= 192)
                    ? "medium"
                    : "low");
+    const std::string constellation_group =
+        navigation_constellation_group_from_hint(constellation_hint);
+    const std::string navigation_capture_mode =
+        navigation_capture_mode_from_band(band_hint);
+    const std::string prn_search_set =
+        navigation_prn_search_set_from_context(constellation_hint, band_hint);
+    const std::size_t prn_candidate_count =
+        navigation_prn_candidate_count_from_context(constellation_hint, band_hint);
+    const double doppler_bin_step_hz =
+        navigation_doppler_bin_step_hz_from_band(band_hint);
+    const double code_phase_step_chips =
+        navigation_code_phase_step_chips_from_band(band_hint);
+    const std::size_t estimated_doppler_bins =
+        navigation_estimated_doppler_bins(doppler_search_window_hz, doppler_bin_step_hz);
+    const std::size_t estimated_code_phase_bins =
+        navigation_estimated_code_phase_bins(
+            band_hint,
+            report.parameters.bandwidth_hz,
+            code_phase_step_chips);
+    const double capture_window_ms =
+        navigation_capture_window_ms(acquisition_priority, code_period_hint_ms, band_hint);
+    const std::string capture_target_state =
+        navigation_capture_target_state(acquisition_priority, handoff.bit_count);
 
     ProtocolParseResult result = make_result(
         ProtocolFamily::NavigationSpreadSpectrum,
@@ -784,6 +988,8 @@ ProtocolParseResult parse_navigation_candidate(
     result.summary_fields.push_back(
         make_field("constellation_hint", constellation_hint, 0.72));
     result.summary_fields.push_back(
+        make_field("constellation_group", constellation_group, 0.70));
+    result.summary_fields.push_back(
         make_field("navigation_band_family", band_hint, 0.74));
     result.parsed_fields.push_back(
         make_field("navigation_band_hint", band_hint, 0.82));
@@ -792,9 +998,17 @@ ProtocolParseResult parse_navigation_candidate(
     result.parsed_fields.push_back(
         make_field("constellation_hint", constellation_hint, 0.78));
     result.parsed_fields.push_back(
+        make_field("constellation_group", constellation_group, 0.74));
+    result.parsed_fields.push_back(
         make_field("navigation_code_family_hint", navigation_code_family_hint_from_band(band_hint), 0.78));
     result.parsed_fields.push_back(
         make_field("prn_family_hint", navigation_prn_family_hint_from_band(band_hint), 0.76));
+    result.parsed_fields.push_back(
+        make_field("navigation_capture_mode", navigation_capture_mode, 0.74));
+    result.parsed_fields.push_back(
+        make_field("prn_search_set", prn_search_set, 0.72));
+    result.parsed_fields.push_back(
+        make_field("prn_candidate_count_hint", std::to_string(prn_candidate_count), 0.70));
     result.parsed_fields.push_back(
         make_field("message_family_hint", navigation_message_family_hint_from_band(band_hint), 0.72));
     result.parsed_fields.push_back(
@@ -810,7 +1024,19 @@ ProtocolParseResult parse_navigation_candidate(
     result.parsed_fields.push_back(
         make_field("doppler_search_window_hz", format_double(doppler_search_window_hz, 0), 0.74));
     result.parsed_fields.push_back(
+        make_field("doppler_bin_step_hz", format_double(doppler_bin_step_hz, 0), 0.72));
+    result.parsed_fields.push_back(
+        make_field("estimated_doppler_bins", std::to_string(estimated_doppler_bins), 0.70));
+    result.parsed_fields.push_back(
         make_field("code_period_hint_ms", format_double(code_period_hint_ms, 3), 0.72));
+    result.parsed_fields.push_back(
+        make_field("code_phase_step_chips", format_double(code_phase_step_chips, 1), 0.70));
+    result.parsed_fields.push_back(
+        make_field("estimated_code_phase_bins", std::to_string(estimated_code_phase_bins), 0.70));
+    result.parsed_fields.push_back(
+        make_field("capture_window_ms", format_double(capture_window_ms, 1), 0.72));
+    result.parsed_fields.push_back(
+        make_field("capture_target_state", capture_target_state, 0.72));
     if (report.parameters.symbol_rate_bps > 0.0) {
         result.parsed_fields.push_back(
             make_field("navigation_symbol_rate_hint_msps", format_double(report.parameters.symbol_rate_bps / 1.0e6, 3), 0.66));
@@ -1046,6 +1272,31 @@ void enrich_family_identity_from_catalog(
             navigation_doppler_search_window_hz_from_band(band_family);
         const double code_period_ms =
             navigation_code_period_hint_ms_from_band(band_family);
+        const std::string capture_mode =
+            navigation_capture_mode_from_band(band_family);
+        const std::string prn_search_set =
+            navigation_prn_search_set_from_context(constellation, band_family);
+        const std::size_t prn_candidate_count =
+            navigation_prn_candidate_count_from_context(constellation, band_family);
+        const double doppler_bin_step_hz =
+            navigation_doppler_bin_step_hz_from_band(band_family);
+        const double code_phase_step_chips =
+            navigation_code_phase_step_chips_from_band(band_family);
+        const std::size_t estimated_doppler_bins =
+            navigation_estimated_doppler_bins(doppler_window_hz, doppler_bin_step_hz);
+        const std::size_t estimated_code_phase_bins =
+            navigation_estimated_code_phase_bins(
+                band_family,
+                report.parameters.bandwidth_hz,
+                code_phase_step_chips);
+        const std::string refined_priority =
+            primary_confidence >= 0.65 ? "high" : (primary_confidence >= 0.40 ? "medium" : "low");
+        const std::string capture_target_state =
+            navigation_capture_target_state(refined_priority, result.handoff.bit_count);
+        const double capture_window_ms_refined =
+            navigation_capture_window_ms(refined_priority, code_period_ms, band_family);
+        const std::string constellation_group_refined =
+            navigation_constellation_group_from_hint(constellation);
 
         if (mixed_overlap) {
             if (band_family == "L1_E1_B1_overlap" || band_family == "B1") {
@@ -1099,6 +1350,8 @@ void enrich_family_identity_from_catalog(
         result.parsed_fields.push_back(
             make_field("constellation_hint_refined", constellation, std::max(top.confidence, primary_confidence)));
         result.parsed_fields.push_back(
+            make_field("constellation_group_refined", constellation_group_refined, std::max(top.confidence, primary_confidence)));
+        result.parsed_fields.push_back(
             make_field("navigation_search_profile_refined", search_profile, top.confidence));
         result.parsed_fields.push_back(
             make_field("doppler_search_window_hz_refined", format_double(doppler_window_hz, 0), 0.72));
@@ -1108,6 +1361,24 @@ void enrich_family_identity_from_catalog(
             make_field("prn_family_hint_refined", navigation_prn_family_hint_from_band(band_family), 0.74));
         result.parsed_fields.push_back(
             make_field("message_family_hint_refined", navigation_message_family_hint_from_band(band_family), 0.70));
+        result.parsed_fields.push_back(
+            make_field("navigation_capture_mode_refined", capture_mode, top.confidence));
+        result.parsed_fields.push_back(
+            make_field("prn_search_set_refined", prn_search_set, top.confidence));
+        result.parsed_fields.push_back(
+            make_field("prn_candidate_count_hint_refined", std::to_string(prn_candidate_count), 0.70));
+        result.parsed_fields.push_back(
+            make_field("doppler_bin_step_hz_refined", format_double(doppler_bin_step_hz, 0), 0.70));
+        result.parsed_fields.push_back(
+            make_field("estimated_doppler_bins_refined", std::to_string(estimated_doppler_bins), 0.68));
+        result.parsed_fields.push_back(
+            make_field("code_phase_step_chips_refined", format_double(code_phase_step_chips, 1), 0.68));
+        result.parsed_fields.push_back(
+            make_field("estimated_code_phase_bins_refined", std::to_string(estimated_code_phase_bins), 0.68));
+        result.parsed_fields.push_back(
+            make_field("capture_window_ms_refined", format_double(capture_window_ms_refined, 1), 0.68));
+        result.parsed_fields.push_back(
+            make_field("capture_target_state_refined", capture_target_state, 0.70));
         return;
     }
 

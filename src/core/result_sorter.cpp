@@ -55,6 +55,22 @@ std::string tokenized(std::string value) {
     return out;
 }
 
+std::string join_segments(const std::vector<std::string>& segments) {
+    std::string out;
+    bool first = true;
+    for (const auto& segment : segments) {
+        if (segment.empty()) {
+            continue;
+        }
+        if (!first) {
+            out.push_back('_');
+        }
+        out += segment;
+        first = false;
+    }
+    return out;
+}
+
 std::string navigation_constellation_hint(const TargetReport& report) {
     std::string value = merged_field_value(report, "navigation_constellation");
     if (!value.empty()) {
@@ -100,6 +116,22 @@ std::string navigation_readiness_hint(const TargetReport& report) {
         return "sync_ready";
     }
     return "search_pending";
+}
+
+std::string navigation_top_prn_hint(const TargetReport& report) {
+    std::string value = merged_field_value(report, "top_prn_candidate");
+    if (!value.empty() && value != "Unknown") {
+        return value;
+    }
+    return merged_field_value(report, "prn_search_set");
+}
+
+std::string navigation_capture_result_state_hint(const TargetReport& report) {
+    return merged_field_value(report, "capture_result_state");
+}
+
+std::string navigation_tracking_handoff_state_hint(const TargetReport& report) {
+    return merged_field_value(report, "tracking_handoff_state");
 }
 
 std::string ofdm_provider_hint(const TargetReport& report) {
@@ -333,20 +365,28 @@ std::string decode_specific_label(const TargetReport& report) {
     }
 
     if (path == DecodePathType::NavigationSpreadAcquisition) {
+        const std::string prn = tokenized(navigation_top_prn_hint(report));
         const std::string constellation = tokenized(navigation_constellation_hint(report));
         const std::string band = tokenized(navigation_band_hint(report));
+        const std::string capture_state = tokenized(navigation_capture_result_state_hint(report));
+        const std::string tracking_state = tokenized(navigation_tracking_handoff_state_hint(report));
         const std::string state = tokenized(navigation_state_hint(report));
         const std::string readiness = tokenized(navigation_readiness_hint(report));
-        if (!constellation.empty() && !band.empty() && !state.empty()) {
-            return "NAV_" + constellation + "_" + band + "_" + state + "_" + readiness;
+        const std::vector<std::string> segments = {
+            prn,
+            constellation,
+            band,
+            capture_state,
+            tracking_state,
+            state,
+            readiness,
+        };
+        const std::string label_body = join_segments(segments);
+        if (!label_body.empty()) {
+            return "NAV_" + label_body;
         }
-        if (!constellation.empty() && !state.empty()) {
-            return "NAV_" + constellation + "_" + state + "_" + readiness;
-        }
-        if (!state.empty()) {
-            return "NAV_" + state + "_" + readiness;
-        }
-        return "NAV_ACQ_" + readiness;
+        const std::string fallback_readiness = readiness.empty() ? "unknown" : readiness;
+        return "NAV_ACQ_" + fallback_readiness;
     }
 
     if (path == DecodePathType::AnalogNarrowbandMonitor) {
@@ -396,12 +436,21 @@ std::string decorated_protocol_family(const TargetReport& report, DecodePathType
 std::string decorated_decode_path(const TargetReport& report, DecodePathType path) {
     std::string decode = best_decode_name(report);
     if (path == DecodePathType::NavigationSpreadAcquisition) {
+        const std::string capture_state = tokenized(navigation_capture_result_state_hint(report));
+        const std::string tracking_state = tokenized(navigation_tracking_handoff_state_hint(report));
         const std::string state = tokenized(navigation_state_hint(report));
         const std::string readiness = tokenized(navigation_readiness_hint(report));
-        if (!state.empty()) {
-            return decode + "[" + state + "_" + readiness + "]";
+        const std::vector<std::string> segments = {
+            capture_state,
+            tracking_state,
+            state,
+            readiness,
+        };
+        const std::string joined = join_segments(segments);
+        if (!joined.empty()) {
+            return decode + "[" + joined + "]";
         }
-        return decode + "[" + readiness + "]";
+        return decode;
     }
 
     if (path == DecodePathType::OFDMBroadbandGrid) {
@@ -418,19 +467,28 @@ std::string decorated_decode_path(const TargetReport& report, DecodePathType pat
 
 std::string decode_rationale(const TargetReport& report, DecodePathType path) {
     if (path == DecodePathType::NavigationSpreadAcquisition) {
+        const std::string top_prn = navigation_top_prn_hint(report);
+        const std::string capture_state = navigation_capture_result_state_hint(report);
+        const std::string tracking_state = navigation_tracking_handoff_state_hint(report);
         const std::string constellation = navigation_constellation_hint(report);
         const std::string band = navigation_band_hint(report);
         const std::string state = navigation_state_hint(report);
         const std::string readiness = navigation_readiness_hint(report);
         std::ostringstream stream;
-        stream << "Navigation context: constellation="
+        stream << "Navigation context: top_prn_candidate="
+               << (top_prn.empty() ? "Unknown" : top_prn)
+               << ", capture_result_state="
+               << (capture_state.empty() ? "Unknown" : capture_state)
+               << ", tracking_handoff_state="
+               << (tracking_state.empty() ? "Unknown" : tracking_state)
+               << ", constellation="
                << (constellation.empty() ? "Unknown" : constellation)
                << ", band="
                << (band.empty() ? "Unknown" : band)
                << ", state="
                << (state.empty() ? "Unknown" : state)
                << ", readiness="
-               << readiness
+               << (readiness.empty() ? "Unknown" : readiness)
                << ".";
         return stream.str();
     }

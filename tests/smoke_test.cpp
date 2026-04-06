@@ -488,7 +488,16 @@ int main() {
                         !has_frame_field(frame_parse, "code_family_hint") ||
                         !has_frame_field(frame_parse, "constellation_hint") ||
                         !has_frame_field(frame_parse, "handoff_readiness") ||
-                        !has_frame_field(frame_parse, "acquisition_grade")) {
+                        !has_frame_field(frame_parse, "acquisition_grade") ||
+                        !has_frame_field(frame_parse, "prn_search_set") ||
+                        !has_frame_field(frame_parse, "top_prn_candidate") ||
+                        !has_frame_field(frame_parse, "doppler_bin_step_hz") ||
+                        !has_frame_field(frame_parse, "estimated_doppler_bins") ||
+                        !has_frame_field(frame_parse, "code_phase_step_chips") ||
+                        !has_frame_field(frame_parse, "estimated_code_phase_bins") ||
+                        !has_frame_field(frame_parse, "capture_result_state") ||
+                        !has_frame_field(frame_parse, "tracking_handoff_state") ||
+                        !has_frame_field(frame_parse, "coarse_capture_ready")) {
                         std::cerr << "Smoke test failed: NavigationSpreadAcquisition parser did not expose expected acquisition fields.\n";
                         return false;
                     }
@@ -496,6 +505,20 @@ int main() {
                         !has_frame_field_value_token(frame_parse, "search")) {
                         std::cerr << "Smoke test failed: NavigationSpreadAcquisition parser did not expose acquisition/search-oriented frame fields.\n";
                         return false;
+                    }
+                    if (!has_frame_field(frame_parse, "capture_window_ms") ||
+                        !has_frame_field(frame_parse, "capture_result_state") ||
+                        !has_frame_field(frame_parse, "capture_quality") ||
+                        !has_frame_field(frame_parse, "coarse_capture_ready")) {
+                        std::cerr << "Smoke test failed: NavigationSpreadAcquisition parser did not expose coarse-capture metrics.\n";
+                        return false;
+                    }
+                    for (const auto& match : frame_sync.matches) {
+                        if (match.decode_path == vsat::DecodePathType::AnalogNarrowbandMonitor ||
+                            match.decode_path == vsat::DecodePathType::OFDMBroadbandGrid) {
+                            std::cerr << "Smoke test failed: GNSS frame sync unexpectedly exposed analog or OFDM decode path.\n";
+                            return false;
+                        }
                     }
                 }
                 if (decode_path == vsat::DecodePathType::AnalogNarrowbandMonitor) {
@@ -696,7 +719,16 @@ int main() {
                 !has_protocol_field(parsed, "message_family_hint") ||
                 !has_protocol_field(parsed, "navigation_search_profile") ||
                 !has_protocol_field(parsed, "doppler_search_window_hz") ||
-                !has_protocol_field(parsed, "code_period_hint_ms")) {
+                !has_protocol_field(parsed, "code_period_hint_ms") ||
+                !has_protocol_field(parsed, "navigation_capture_mode") ||
+                !has_protocol_field(parsed, "prn_search_set") ||
+                !has_protocol_field(parsed, "prn_candidate_count_hint") ||
+                !has_protocol_field(parsed, "doppler_bin_step_hz") ||
+                !has_protocol_field(parsed, "estimated_doppler_bins") ||
+                !has_protocol_field(parsed, "code_phase_step_chips") ||
+                !has_protocol_field(parsed, "estimated_code_phase_bins") ||
+                !has_protocol_field(parsed, "capture_window_ms") ||
+                !has_protocol_field(parsed, "capture_target_state")) {
                 std::cerr << "Smoke test failed: navigation parser did not expose detailed constellation/search/acquisition hints.\n";
                 return 1;
             }
@@ -1224,12 +1256,15 @@ int main() {
             report.frame_parse.path = vsat::DecodePathType::NavigationSpreadAcquisition;
             report.frame_parse.fields.push_back({"navigation_constellation", "GPS_Galileo", 0.80});
             report.frame_parse.fields.push_back({"navigation_band", "L1_E1_B1", 0.78});
+            report.frame_parse.fields.push_back({"top_prn_candidate", "gps_prn_7", 0.74});
             report.frame_parse.fields.push_back({"acquisition_state", "code_phase_ready", 0.84});
-            report.frame_parse.fields.push_back({"handoff_readiness", "ready_iq_and_bits", 0.82});
+            report.frame_parse.fields.push_back({"capture_result_state", "coarse_capture_ready", 0.80});
+            report.frame_parse.fields.push_back({"tracking_handoff_state", "tracking_handoff_ready", 0.82});
 
             const auto sorted = sorter.classify(report);
             if (!sorted.success ||
                 sorted.primary_label.find("NAV_") == std::string::npos ||
+                sorted.primary_label.find("gps_prn_7") == std::string::npos ||
                 sorted.decode_path.find("Navigation_SpreadAcquisition") == std::string::npos ||
                 sorted.note.find("Navigation context") == std::string::npos) {
                 std::cerr << "Smoke test failed: result sorter did not emit enriched navigation label/path.\n";

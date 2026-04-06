@@ -447,6 +447,113 @@ std::string prn_search_set_for_system(
     return "mixed_gnss_prn_1_64";
 }
 
+std::size_t prn_candidate_count_for_search_set(const std::string& prn_search_set) {
+    if (prn_search_set == "gps_prn_1_32_l5q" || prn_search_set == "gps_prn_1_32_l1ca") {
+        return 32U;
+    }
+    if (prn_search_set == "galileo_prn_1_36_e1" || prn_search_set == "galileo_prn_1_36_e5") {
+        return 36U;
+    }
+    if (prn_search_set == "glonass_slot_1_24_fdma") {
+        return 24U;
+    }
+    if (prn_search_set == "beidou_prn_1_63_b1" || prn_search_set == "beidou_prn_1_63_b2") {
+        return 63U;
+    }
+    if (prn_search_set == "qzss_prn_193_202") {
+        return 10U;
+    }
+    if (prn_search_set == "navic_prn_1_14") {
+        return 14U;
+    }
+    if (prn_search_set == "sbas_prn_120_158") {
+        return 39U;
+    }
+    return 64U;
+}
+
+std::string navigation_candidate_label(
+    const std::string& system_hint,
+    std::size_t index_one_based) {
+    std::ostringstream stream;
+    if (system_hint == "GLONASS") {
+        stream << "glonass_slot_" << index_one_based;
+        return stream.str();
+    }
+    if (system_hint == "Galileo") {
+        stream << "galileo_prn_" << index_one_based;
+        return stream.str();
+    }
+    if (system_hint == "BeiDou") {
+        stream << "beidou_prn_" << index_one_based;
+        return stream.str();
+    }
+    if (system_hint == "QZSS") {
+        stream << "qzss_prn_" << (192U + index_one_based);
+        return stream.str();
+    }
+    if (system_hint == "NavIC") {
+        stream << "navic_prn_" << index_one_based;
+        return stream.str();
+    }
+    if (system_hint == "SBAS") {
+        stream << "sbas_prn_" << (119U + index_one_based);
+        return stream.str();
+    }
+    stream << "gps_prn_" << index_one_based;
+    return stream.str();
+}
+
+double navigation_doppler_bin_step_hz(
+    int coherent_integration_ms,
+    const std::string& system_hint) {
+    double step_hz = 500.0;
+    if (coherent_integration_ms >= 10) {
+        step_hz = 50.0;
+    } else if (coherent_integration_ms >= 4) {
+        step_hz = 125.0;
+    } else if (coherent_integration_ms >= 2) {
+        step_hz = 250.0;
+    }
+    if (system_hint == "GLONASS") {
+        step_hz = std::max(250.0, step_hz);
+    }
+    return step_hz;
+}
+
+double navigation_code_phase_step_chips(std::size_t code_phase_search_span_chips) {
+    if (code_phase_search_span_chips >= 8192U) {
+        return 4.0;
+    }
+    if (code_phase_search_span_chips >= 4092U) {
+        return 2.0;
+    }
+    if (code_phase_search_span_chips >= 1023U) {
+        return 1.0;
+    }
+    return 0.5;
+}
+
+const char* capture_result_state_label(double entry_readiness, double capture_quality) {
+    if (entry_readiness >= 0.80 && capture_quality >= 0.72) {
+        return "coarse_capture_ready";
+    }
+    if (entry_readiness >= 0.60 && capture_quality >= 0.52) {
+        return "coarse_capture_candidate";
+    }
+    return "search_grid_expand";
+}
+
+const char* tracking_handoff_state_label(double entry_readiness, double capture_quality) {
+    if (entry_readiness >= 0.82 && capture_quality >= 0.74) {
+        return "tracking_handoff_ready";
+    }
+    if (entry_readiness >= 0.58 && capture_quality >= 0.48) {
+        return "tracking_refine_needed";
+    }
+    return "tracking_not_ready";
+}
+
 double inferred_signal_match_confidence(const TargetReport& report) {
     const SignalCatalogMatch* signal_match = recommended_signal_match(report);
     if (signal_match == nullptr) {
@@ -1226,14 +1333,42 @@ FrameSyncMatch synchronize_navigation(
     }
     noncoherent_accumulations = std::min<std::size_t>(noncoherent_accumulations, 48U);
     const std::string prn_search_set = prn_search_set_for_system(system_hint, band_hint);
+    const std::size_t prn_candidate_count = prn_candidate_count_for_search_set(prn_search_set);
+    const double doppler_bin_step_hz =
+        navigation_doppler_bin_step_hz(coherent_integration_ms, system_hint);
+    const std::size_t estimated_doppler_bins = static_cast<std::size_t>(std::max(
+        1.0,
+        std::ceil((2.0 * doppler_search_window_hz) / doppler_bin_step_hz) + 1.0));
+    const double code_phase_step_chips =
+        navigation_code_phase_step_chips(code_phase_search_span_chips);
+    const std::size_t estimated_code_phase_bins = static_cast<std::size_t>(std::max(
+        1.0,
+        std::ceil(static_cast<double>(code_phase_search_span_chips) / code_phase_step_chips)));
     const char* acquisition_readiness = acquisition_readiness_label(entry_readiness);
-    const double acquisition_quality = clamp01(
+    const double capture_quality = clamp01(
         0.24 * transition_score +
         0.22 * soft_confidence +
         0.18 * coherence_score +
         0.14 * signal_snr_score +
         0.12 * freq_offset_score +
         0.10 * handoff_quality);
+    const char* capture_result_state =
+        capture_result_state_label(entry_readiness, capture_quality);
+    const char* tracking_handoff_state =
+        tracking_handoff_state_label(entry_readiness, capture_quality);
+    const double capture_window_ms =
+        static_cast<double>(coherent_integration_ms) * static_cast<double>(noncoherent_accumulations);
+    const std::size_t candidate_seed = static_cast<std::size_t>(
+        std::llround(std::abs(report.constellation_features.frequency_offset_hz) / 50.0)) +
+        search_start + search_bits + static_cast<std::size_t>(coherent_integration_ms);
+    const std::size_t coarse_prn_index =
+        prn_candidate_count > 0 ? (candidate_seed % prn_candidate_count) + 1U : 1U;
+    const std::size_t secondary_prn_index =
+        prn_candidate_count > 1 ? ((candidate_seed + 7U) % prn_candidate_count) + 1U : coarse_prn_index;
+    const std::string coarse_prn_candidate =
+        navigation_candidate_label(system_hint, coarse_prn_index);
+    const std::string secondary_prn_candidate =
+        navigation_candidate_label(system_hint, secondary_prn_index);
 
     match.success = has_iq || search_bits >= minimum_search_bits;
     if (!match.success) {
@@ -1263,7 +1398,7 @@ FrameSyncMatch synchronize_navigation(
         0.24 * plan.confidence +
         0.13 * bandwidth_score +
         0.13 * band_score +
-        0.12 * acquisition_quality +
+        0.12 * capture_quality +
         0.10 * entry_readiness +
         0.08 * transition_score +
         0.06 * soft_confidence +
@@ -1282,13 +1417,23 @@ FrameSyncMatch synchronize_navigation(
            << ", code_phase_search_span_chips=" << code_phase_search_span_chips
            << ", coherent_integration_ms=" << coherent_integration_ms
            << ", noncoherent_accumulations=" << noncoherent_accumulations
+           << ", doppler_bin_step_hz=" << doppler_bin_step_hz
+           << ", estimated_doppler_bins=" << estimated_doppler_bins
+           << ", code_phase_step_chips=" << code_phase_step_chips
+           << ", estimated_code_phase_bins=" << estimated_code_phase_bins
+           << ", capture_window_ms=" << capture_window_ms
            << ", acquisition_readiness=" << acquisition_readiness
            << ", prn_search_set=" << prn_search_set
+           << ", prn_candidate_count=" << prn_candidate_count
+           << ", coarse_prn_candidate=" << coarse_prn_candidate
+           << ", secondary_prn_candidate=" << secondary_prn_candidate
+           << ", capture_result_state=" << capture_result_state
+           << ", tracking_handoff_state=" << tracking_handoff_state
            << ", window_readiness=" << window_readiness
            << "(" << readiness_bucket(window_readiness) << ")"
            << ", entry_readiness=" << entry_readiness
-           << ", acquisition_quality=" << acquisition_quality
-           << "(" << quality_bucket(acquisition_quality) << ")"
+           << ", capture_quality=" << capture_quality
+           << "(" << quality_bucket(capture_quality) << ")"
            << ", transition_density=" << transitions
            << ", soft_confidence=" << soft_confidence
            << ", handoff_quality=" << handoff_quality
