@@ -880,6 +880,21 @@ std::string ccsds_sequence_flags_name(unsigned sequence_flags) {
     }
 }
 
+std::string ccsds_sequence_role_name(unsigned sequence_flags) {
+    switch (sequence_flags) {
+    case 0:
+        return "continuation_packet_segment";
+    case 1:
+        return "first_packet_segment";
+    case 2:
+        return "last_packet_segment";
+    case 3:
+        return "unsegmented_packet";
+    default:
+        return "reserved_segment_role";
+    }
+}
+
 std::string ccsds_segment_length_hint(
     unsigned segment_length_id,
     unsigned first_header_pointer) {
@@ -2080,11 +2095,26 @@ FrameParseResult parse_ccsds(const TargetReport& report, const FrameSyncMatch& m
             result.fields.push_back(make_field("data_field_bits_visible", std::to_string(result.payload_bit_length), 0.80));
             result.fields.push_back(make_field("data_field_octets_visible", std::to_string(result.payload_bit_length / 8U), 0.78));
             result.fields.push_back(make_field(
+                "aos_data_visible_word_count",
+                std::to_string(result.payload_bit_length / 16U),
+                result.payload_bit_length >= 16U ? 0.72 : 0.42));
+            result.fields.push_back(make_field(
                 "aos_data_entry_status",
                 result.payload_bit_length >= 32U ? "aos_data_words_visible"
                                                  : (result.payload_bit_length > 0U ? "aos_fragment_visible"
                                                                                   : "aos_data_empty"),
                 result.payload_bit_length >= 32U ? 0.74 : 0.58));
+            result.fields.push_back(make_field(
+                "aos_payload_entry_status",
+                result.payload_bit_length >= 32U ? "aos_payload_words_visible"
+                                                 : (result.payload_bit_length > 0U ? "aos_payload_fragment_visible"
+                                                                                  : "aos_payload_empty"),
+                result.payload_bit_length >= 32U ? 0.72 : 0.56));
+            result.fields.push_back(make_field(
+                "aos_data_route_key",
+                "SC" + std::to_string(spacecraft_id) + "_VC" + std::to_string(vcid) +
+                    "_AOSVCFC_" + std::to_string(virtual_count) + "_DATA",
+                0.72));
             result.fields.push_back(make_field(
                 "data_field_preview_hex",
                 bits_to_hex_string(bits, data_field_start, std::min<std::size_t>(64U, result.payload_bit_length)),
@@ -2231,11 +2261,18 @@ FrameParseResult parse_ccsds(const TargetReport& report, const FrameSyncMatch& m
                     static_cast<std::size_t>(packet_length) + 1U;
                 const std::size_t packet_total_octets =
                     6U + packet_declared_data_octets;
+                const std::size_t packet_body_visible_octets =
+                    packet_bytes_visible > 6U ? packet_bytes_visible - 6U : 0U;
+                const std::size_t packet_body_remaining_octets =
+                    packet_declared_data_octets > packet_body_visible_octets
+                        ? packet_declared_data_octets - packet_body_visible_octets
+                        : 0U;
+                const bool packet_complete_visible = packet_bytes_visible >= packet_total_octets;
                 result.fields.push_back(make_field("packet_header_status", "parsed", 0.84));
                 result.fields.push_back(make_field(
                     "packet_zone_status",
-                    packet_bytes_visible >= packet_total_octets ? "packet_body_visible" : "packet_fragment_visible",
-                    packet_bytes_visible >= packet_total_octets ? 0.80 : 0.68));
+                    packet_complete_visible ? "packet_body_visible" : "packet_fragment_visible",
+                    packet_complete_visible ? 0.80 : 0.68));
                 result.fields.push_back(make_field("packet_version", std::to_string(packet_version), 0.82));
                 result.fields.push_back(make_field("packet_type", std::to_string(packet_type), 0.82));
                 result.fields.push_back(make_field(
@@ -2250,11 +2287,15 @@ FrameParseResult parse_ccsds(const TargetReport& report, const FrameSyncMatch& m
                     0.78));
                 result.fields.push_back(make_field("packet_sequence_flags", std::to_string(sequence_flags), 0.80));
                 result.fields.push_back(make_field("packet_sequence_state", ccsds_sequence_flags_name(sequence_flags), 0.78));
+                result.fields.push_back(make_field("packet_segment_role", ccsds_sequence_role_name(sequence_flags), 0.76));
                 result.fields.push_back(make_field("packet_sequence_count", std::to_string(sequence_count), 0.80));
                 result.fields.push_back(make_field("packet_length_field", std::to_string(packet_length), 0.80));
                 result.fields.push_back(make_field("packet_declared_data_octets", std::to_string(packet_declared_data_octets), 0.78));
                 result.fields.push_back(make_field("packet_total_octets_estimate", std::to_string(packet_total_octets), 0.76));
                 result.fields.push_back(make_field("packet_octets_visible", std::to_string(packet_bytes_visible), 0.76));
+                result.fields.push_back(make_field("packet_body_declared_octets", std::to_string(packet_declared_data_octets), 0.74));
+                result.fields.push_back(make_field("packet_body_visible_octets", std::to_string(packet_body_visible_octets), 0.74));
+                result.fields.push_back(make_field("packet_body_remaining_octets", std::to_string(packet_body_remaining_octets), 0.72));
                 result.fields.push_back(make_field(
                     "packet_service_hint",
                     packet_type == 0U
@@ -2270,7 +2311,7 @@ FrameParseResult parse_ccsds(const TargetReport& report, const FrameSyncMatch& m
                 result.fields.push_back(make_field("packet_completion_ratio", format_decimal(packet_completion_ratio, 4), 0.72));
                 result.fields.push_back(make_field(
                     "packet_reassembly_hint",
-                    packet_bytes_visible >= packet_total_octets
+                    packet_complete_visible
                         ? "packet_complete"
                         : (sequence_flags == 0U ? "continuation_segment_pending"
                                                 : (sequence_flags == 1U ? "expect_more_segments"
@@ -2292,18 +2333,29 @@ FrameParseResult parse_ccsds(const TargetReport& report, const FrameSyncMatch& m
                     0.74));
                 result.fields.push_back(make_field(
                     "packet_truncation_status",
-                    packet_bytes_visible >= packet_total_octets ? "complete_packet_visible" : "truncated_in_handoff",
-                    packet_bytes_visible >= packet_total_octets ? 0.78 : 0.66));
+                    packet_complete_visible ? "complete_packet_visible" : "truncated_in_handoff",
+                    packet_complete_visible ? 0.78 : 0.66));
                 result.fields.push_back(make_field(
                     "packet_body_entry_status",
-                    packet_bytes_visible >= packet_total_octets ? "packet_body_complete_entry"
-                                                                : "packet_body_fragment_entry",
-                    packet_bytes_visible >= packet_total_octets ? 0.74 : 0.62));
+                    packet_complete_visible ? "packet_body_complete_entry"
+                                            : "packet_body_fragment_entry",
+                    packet_complete_visible ? 0.74 : 0.62));
+                result.fields.push_back(make_field(
+                    "packet_payload_entry_status",
+                    packet_complete_visible ? "packet_payload_complete_visible"
+                                            : (packet_body_visible_octets > 0U ? "packet_payload_fragment_visible"
+                                                                               : "packet_payload_empty"),
+                    packet_complete_visible ? 0.72 : (packet_body_visible_octets > 0U ? 0.62 : 0.42)));
                 result.fields.push_back(make_field(
                     "packet_body_route_key",
                     "SC" + std::to_string(spacecraft_id) + "_VC" + std::to_string(vcid) +
                         "_APID" + std::to_string(apid) + "_SEQ" + std::to_string(sequence_count),
                     0.72));
+                result.fields.push_back(make_field(
+                    "packet_payload_route_key",
+                    "SC" + std::to_string(spacecraft_id) + "_VC" + std::to_string(vcid) +
+                        "_APID" + std::to_string(apid) + "_SEQ" + std::to_string(sequence_count) + "_BODY",
+                    0.70));
                 result.fields.push_back(make_field(
                     "packet_header_preview_hex",
                     bits_to_hex_string(bits, packet_header_offset, 48),
@@ -2330,26 +2382,55 @@ FrameParseResult parse_ccsds(const TargetReport& report, const FrameSyncMatch& m
                             "packet_secondary_header_visible_octets",
                             std::to_string(secondary_header_visible_bits / 8U),
                             secondary_header_visible_bits >= 8U ? 0.68 : 0.34));
+                        result.fields.push_back(make_field(
+                            "packet_secondary_header_entry_status",
+                            secondary_header_visible_bits >= 16U ? "secondary_header_visible"
+                                                                 : (secondary_header_visible_bits > 0U ? "secondary_header_fragment_visible"
+                                                                                                       : "secondary_header_empty"),
+                            secondary_header_visible_bits >= 16U ? 0.66 : 0.40));
                         if (available_bits(bits, packet_header_offset + 64U) > 0U) {
+                            const std::size_t user_data_visible_octets =
+                                available_bits(bits, packet_header_offset + 64U) / 8U;
                             result.fields.push_back(make_field(
                                 "packet_user_data_visible_octets",
-                                std::to_string(available_bits(bits, packet_header_offset + 64U) / 8U),
+                                std::to_string(user_data_visible_octets),
                                 0.66));
                             result.fields.push_back(make_field(
                                 "space_packet_user_data_preview_hex",
                                 bits_to_hex_string(bits, packet_header_offset + 64U, std::min<std::size_t>(48, available_bits(bits, packet_header_offset + 64U))),
                                 0.68));
+                            result.fields.push_back(make_field(
+                                "packet_user_data_entry_status",
+                                packet_complete_visible ? "user_data_complete_visible" : "user_data_fragment_visible",
+                                packet_complete_visible ? 0.66 : 0.60));
                         }
+                    } else {
+                        result.fields.push_back(make_field("packet_secondary_header_visible_octets", "0", 0.64));
+                        result.fields.push_back(make_field("packet_secondary_header_entry_status", "secondary_header_absent", 0.66));
+                        result.fields.push_back(make_field(
+                            "packet_user_data_visible_octets",
+                            std::to_string(packet_data_field_visible_octets),
+                            0.66));
+                        result.fields.push_back(make_field(
+                            "space_packet_user_data_preview_hex",
+                            bits_to_hex_string(bits, packet_header_offset + 48U, std::min<std::size_t>(48, available_bits(bits, packet_header_offset + 48U))),
+                            0.68));
+                        result.fields.push_back(make_field(
+                            "packet_user_data_entry_status",
+                            packet_complete_visible ? "user_data_complete_visible"
+                                                    : (packet_data_field_visible_octets > 0U ? "user_data_fragment_visible"
+                                                                                             : "user_data_empty"),
+                            packet_complete_visible ? 0.66 : (packet_data_field_visible_octets > 0U ? 0.60 : 0.38)));
                     }
                 }
                 append_deep_decode_fields(
                     result,
-                    packet_bytes_visible >= packet_total_octets ? "ccsds_space_packet_body_parsed"
-                                                                : "ccsds_space_packet_fragment_parsed",
+                    packet_complete_visible ? "ccsds_space_packet_body_parsed"
+                                            : "ccsds_space_packet_fragment_parsed",
                     "ccsds_space_packet_zone",
-                    "ccsds_space_packet_router_ready",
+                    packet_complete_visible ? "ccsds_packet_body_ready" : "ccsds_packet_fragment_router_ready",
                     true,
-                    packet_bytes_visible >= packet_total_octets ? 0.82 : 0.74);
+                    packet_complete_visible ? 0.82 : 0.74);
             } else {
                 result.fields.push_back(make_field("packet_header_status", "insufficient_bits", 0.62));
                 result.fields.push_back(make_field("packet_zone_status", "packet_header_truncated", 0.62));

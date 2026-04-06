@@ -450,7 +450,11 @@ std::string terminal_reason_for_path(const TargetReport& report, bool terminal_r
             contains_token_ci(merged_field_value(report, "transfer_frame_profile"), "aos")) {
             return "ccsds_aos_header_handoff_ready";
         }
-        return "ccsds_space_packet_route_and_body_ready";
+        if (contains_token_ci(merged_field_value(report, "packet_reassembly_hint"), "complete") ||
+            contains_token_ci(merged_field_value(report, "packet_payload_entry_status"), "complete")) {
+            return "ccsds_space_packet_payload_ready";
+        }
+        return "ccsds_space_packet_fragment_router_ready";
     case DecodePathType::DVBS2BasebandFrame:
         if (usable_field_value(report, "sdt_service_id_0")) {
             return "dvb_service_description_ready";
@@ -558,9 +562,12 @@ void append_path_specific_fields(FinalDecodeResult& result, const TargetReport& 
         append_selected_field(result, report.frame_parse.fields, report, "aos_idle_channel_flag", 0.70);
         append_selected_field(result, report.frame_parse.fields, report, "aos_route_key", 0.72);
         append_selected_field(result, report.frame_parse.fields, report, "aos_channel_key", 0.70);
+        append_selected_field(result, report.frame_parse.fields, report, "aos_data_route_key", 0.70);
         append_selected_field(result, report.frame_parse.fields, report, "aos_data_word0_hex", 0.70);
         append_selected_field(result, report.frame_parse.fields, report, "aos_data_word1_hex", 0.68);
+        append_selected_field(result, report.frame_parse.fields, report, "aos_data_visible_word_count", 0.66);
         append_selected_field(result, report.frame_parse.fields, report, "aos_data_entry_status", 0.68);
+        append_selected_field(result, report.frame_parse.fields, report, "aos_payload_entry_status", 0.66);
         append_selected_field(result, report.frame_parse.fields, report, "data_field_bits_visible", 0.70);
         append_selected_field(result, report.frame_parse.fields, report, "data_field_octets_visible", 0.70);
         append_selected_field(result, report.frame_parse.fields, report, "data_field_preview_hex", 0.72);
@@ -576,17 +583,25 @@ void append_path_specific_fields(FinalDecodeResult& result, const TargetReport& 
         append_selected_field(result, report.frame_parse.fields, report, "packet_apid", 0.80);
         append_selected_field(result, report.frame_parse.fields, report, "packet_apid_type", 0.78);
         append_selected_field(result, report.frame_parse.fields, report, "packet_sequence_state", 0.76);
+        append_selected_field(result, report.frame_parse.fields, report, "packet_segment_role", 0.74);
         append_selected_field(result, report.frame_parse.fields, report, "packet_sequence_count", 0.78);
         append_selected_field(result, report.frame_parse.fields, report, "packet_sequence_key", 0.74);
         append_selected_field(result, report.frame_parse.fields, report, "packet_length_field", 0.76);
         append_selected_field(result, report.frame_parse.fields, report, "packet_declared_data_octets", 0.74);
         append_selected_field(result, report.frame_parse.fields, report, "packet_total_octets_estimate", 0.74);
+        append_selected_field(result, report.frame_parse.fields, report, "packet_body_declared_octets", 0.72);
+        append_selected_field(result, report.frame_parse.fields, report, "packet_body_visible_octets", 0.72);
+        append_selected_field(result, report.frame_parse.fields, report, "packet_body_remaining_octets", 0.70);
         append_selected_field(result, report.frame_parse.fields, report, "packet_truncation_status", 0.76);
         append_selected_field(result, report.frame_parse.fields, report, "packet_body_entry_status", 0.72);
         append_selected_field(result, report.frame_parse.fields, report, "packet_body_route_key", 0.72);
+        append_selected_field(result, report.frame_parse.fields, report, "packet_payload_entry_status", 0.70);
+        append_selected_field(result, report.frame_parse.fields, report, "packet_payload_route_key", 0.70);
         append_selected_field(result, report.frame_parse.fields, report, "packet_service_hint", 0.72);
         append_selected_field(result, report.frame_parse.fields, report, "packet_data_field_visible_octets", 0.70);
+        append_selected_field(result, report.frame_parse.fields, report, "packet_secondary_header_entry_status", 0.66);
         append_selected_field(result, report.frame_parse.fields, report, "packet_secondary_header_visible_octets", 0.68);
+        append_selected_field(result, report.frame_parse.fields, report, "packet_user_data_entry_status", 0.66);
         append_selected_field(result, report.frame_parse.fields, report, "packet_user_data_visible_octets", 0.68);
         append_selected_field(result, report.frame_parse.fields, report, "space_packet_secondary_header_preview_hex", 0.72);
         append_selected_field(result, report.frame_parse.fields, report, "space_packet_user_data_preview_hex", 0.70);
