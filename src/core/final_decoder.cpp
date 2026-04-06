@@ -168,6 +168,11 @@ std::string route_key_for_path(const TargetReport& report) {
         return default_route_key(report);
     }
     case DecodePathType::DVBS2BasebandFrame: {
+        const std::string pmt_program = merged_field_value(report, "pmt_program_number");
+        const std::string pmt_elementary_pid = merged_field_value(report, "pmt_elementary_pid_0");
+        if (!pmt_program.empty() && !pmt_elementary_pid.empty()) {
+            return "PMT_PRG_" + pmt_program + "_ESPID_" + pmt_elementary_pid;
+        }
         const std::string tsid = merged_field_value(report, "pat_transport_stream_id");
         const std::string program = merged_field_value(report, "pat_program_number_0");
         const std::string pmt_pid = merged_field_value(report, "pat_program_map_pid_0");
@@ -372,6 +377,8 @@ void append_path_specific_fields(FinalDecodeResult& result, const TargetReport& 
         append_selected_field(result, report.frame_parse.fields, report, "imo_number", 0.80);
         append_selected_field(result, report.frame_parse.fields, report, "call_sign", 0.78);
         append_selected_field(result, report.frame_parse.fields, report, "vessel_name", 0.80);
+        append_selected_field(result, report.frame_parse.fields, report, "static_report_part", 0.76);
+        append_selected_field(result, report.frame_parse.fields, report, "vendor_id", 0.74);
         append_selected_field(result, report.frame_parse.fields, report, "ship_type_hint", 0.76);
         append_selected_field(result, report.frame_parse.fields, report, "draught_m", 0.74);
         append_selected_field(result, report.frame_parse.fields, report, "destination", 0.78);
@@ -392,6 +399,8 @@ void append_path_specific_fields(FinalDecodeResult& result, const TargetReport& 
         append_selected_field(result, report.frame_parse.fields, report, "packet_sequence_state", 0.76);
         append_selected_field(result, report.frame_parse.fields, report, "packet_sequence_count", 0.78);
         append_selected_field(result, report.frame_parse.fields, report, "packet_truncation_status", 0.76);
+        append_selected_field(result, report.frame_parse.fields, report, "space_packet_secondary_header_preview_hex", 0.72);
+        append_selected_field(result, report.frame_parse.fields, report, "space_packet_user_data_preview_hex", 0.70);
         append_selected_field(result, report.frame_parse.fields, report, "packet_header_preview_hex", 0.74);
         append_selected_field(result, report.frame_parse.fields, report, "packet_body_preview_hex", 0.74);
         append_selected_field(result, report.frame_parse.fields, report, "ocf_trailer_preview_hex", 0.70);
@@ -409,9 +418,15 @@ void append_path_specific_fields(FinalDecodeResult& result, const TargetReport& 
         append_selected_field(result, report.frame_parse.fields, report, "pat_transport_stream_id", 0.76);
         append_selected_field(result, report.frame_parse.fields, report, "pat_program_number_0", 0.74);
         append_selected_field(result, report.frame_parse.fields, report, "pat_program_map_pid_0", 0.76);
+        append_selected_field(result, report.frame_parse.fields, report, "pmt_program_number", 0.74);
+        append_selected_field(result, report.frame_parse.fields, report, "pmt_pcr_pid", 0.74);
+        append_selected_field(result, report.frame_parse.fields, report, "pmt_stream_type_0_name", 0.72);
+        append_selected_field(result, report.frame_parse.fields, report, "pmt_elementary_pid_0", 0.72);
         append_selected_field(result, report.frame_parse.fields, report, "ts_first_packet_pid", 0.78);
         append_selected_field(result, report.frame_parse.fields, report, "user_packet_sync_status", 0.74);
         append_selected_field(result, report.frame_parse.fields, report, "gse_candidate_state", 0.72);
+        append_selected_field(result, report.frame_parse.fields, report, "gse_packet_state", 0.72);
+        append_selected_field(result, report.frame_parse.fields, report, "gse_protocol_type_hex", 0.70);
         append_selected_field(result, report.frame_parse.fields, report, "payload_preview_hex", 0.74);
         break;
     case DecodePathType::TTandCBurst:
@@ -460,6 +475,10 @@ void append_path_specific_fields(FinalDecodeResult& result, const TargetReport& 
         append_selected_field(result, report.frame_parse.fields, report, "navigation_solution_stage", 0.76);
         append_selected_field(result, report.frame_parse.fields, report, "acquisition_grade", 0.72);
         append_selected_field(result, report.frame_parse.fields, report, "navigation_observables_contract", 0.74);
+        append_selected_field(result, report.frame_parse.fields, report, "nav_word_alignment_state", 0.72);
+        append_selected_field(result, report.frame_parse.fields, report, "gps_lnav_preamble_valid", 0.72);
+        append_selected_field(result, report.frame_parse.fields, report, "gps_lnav_tow_count", 0.70);
+        append_selected_field(result, report.frame_parse.fields, report, "gps_lnav_subframe_name", 0.70);
         append_selected_field(result, report.frame_parse.fields, report, "navigation_bit_window_hex", 0.70);
         break;
     case DecodePathType::OFDMBroadbandGrid:

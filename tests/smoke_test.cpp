@@ -457,6 +457,97 @@ std::vector<int> build_ais_message5_bits(
     return message;
 }
 
+std::vector<int> build_ais_message18_bits(
+    unsigned repeat_indicator,
+    unsigned mmsi,
+    unsigned reserved,
+    unsigned speed_over_ground,
+    unsigned position_accuracy,
+    int longitude_raw,
+    int latitude_raw,
+    unsigned course_over_ground,
+    unsigned true_heading,
+    unsigned timestamp,
+    unsigned regional_reserved,
+    unsigned cs_unit,
+    unsigned display_flag,
+    unsigned dsc_flag,
+    unsigned band_flag,
+    unsigned message22_flag,
+    unsigned assigned_mode,
+    unsigned raim,
+    unsigned radio_status) {
+    std::vector<int> message;
+    append_bits(message, bits_from_u32(18, 6));
+    append_bits(message, bits_from_u32(repeat_indicator, 2));
+    append_bits(message, bits_from_u32(mmsi, 30));
+    append_bits(message, bits_from_u32(reserved, 8));
+    append_bits(message, bits_from_u32(speed_over_ground, 10));
+    append_bits(message, bits_from_u32(position_accuracy, 1));
+    append_bits(message, bits_from_signed(longitude_raw, 28));
+    append_bits(message, bits_from_signed(latitude_raw, 27));
+    append_bits(message, bits_from_u32(course_over_ground, 12));
+    append_bits(message, bits_from_u32(true_heading, 9));
+    append_bits(message, bits_from_u32(timestamp, 6));
+    append_bits(message, bits_from_u32(regional_reserved, 2));
+    append_bits(message, bits_from_u32(cs_unit, 1));
+    append_bits(message, bits_from_u32(display_flag, 1));
+    append_bits(message, bits_from_u32(dsc_flag, 1));
+    append_bits(message, bits_from_u32(band_flag, 1));
+    append_bits(message, bits_from_u32(message22_flag, 1));
+    append_bits(message, bits_from_u32(assigned_mode, 1));
+    append_bits(message, bits_from_u32(raim, 1));
+    append_bits(message, bits_from_u32(radio_status, 20));
+    if (message.size() < 168) {
+        message.resize(168, 0);
+    }
+    return message;
+}
+
+std::vector<int> build_ais_message24_part_a_bits(
+    unsigned repeat_indicator,
+    unsigned mmsi,
+    const std::string& vessel_name) {
+    std::vector<int> message;
+    append_bits(message, bits_from_u32(24, 6));
+    append_bits(message, bits_from_u32(repeat_indicator, 2));
+    append_bits(message, bits_from_u32(mmsi, 30));
+    append_bits(message, bits_from_u32(0, 2));
+    append_ais_sixbit_text(message, vessel_name, 20);
+    if (message.size() < 160) {
+        message.resize(160, 0);
+    }
+    return message;
+}
+
+std::vector<int> build_ais_message24_part_b_bits(
+    unsigned repeat_indicator,
+    unsigned mmsi,
+    unsigned ship_type,
+    const std::string& vendor_id,
+    const std::string& call_sign,
+    unsigned to_bow,
+    unsigned to_stern,
+    unsigned to_port,
+    unsigned to_starboard) {
+    std::vector<int> message;
+    append_bits(message, bits_from_u32(24, 6));
+    append_bits(message, bits_from_u32(repeat_indicator, 2));
+    append_bits(message, bits_from_u32(mmsi, 30));
+    append_bits(message, bits_from_u32(1, 2));
+    append_bits(message, bits_from_u32(ship_type, 8));
+    append_ais_sixbit_text(message, vendor_id, 7);
+    append_ais_sixbit_text(message, call_sign, 7);
+    append_bits(message, bits_from_u32(to_bow, 9));
+    append_bits(message, bits_from_u32(to_stern, 9));
+    append_bits(message, bits_from_u32(to_port, 6));
+    append_bits(message, bits_from_u32(to_starboard, 6));
+    if (message.size() < 168) {
+        message.resize(168, 0);
+    }
+    return message;
+}
+
 unsigned compute_dvb_bbheader_crc8(const std::vector<int>& bits72) {
     static const int polynomial[] = {1, 1, 1, 0, 1, 0, 1, 0, 1};
     if (bits72.size() != 72) {
@@ -1462,6 +1553,125 @@ int main() {
         }
 
         {
+            std::vector<int> bits = {1, 0, 1, 1};
+            append_bits(bits, alternating_bits(24, 0));
+            append_bits(bits, bits_from_u32(0x7E, 8));
+            append_bits(
+                bits,
+                build_ais_message18_bits(
+                    0,
+                    563412345U,
+                    0,
+                    82,
+                    1,
+                    73850000,
+                    22490000,
+                    1875,
+                    181,
+                    22,
+                    0,
+                    1,
+                    1,
+                    0,
+                    1,
+                    0,
+                    1,
+                    1,
+                    0x2A55));
+            const auto report = make_frame_sync_target(
+                bits,
+                vsat::DecodePathType::AISGMSK,
+                vsat::FrameSyncStrategyType::BurstPreambleCorrelation,
+                168);
+            const auto frame_sync = synchronizer.synchronize(report);
+            if (!frame_sync.ready_for_decode ||
+                frame_sync.matches.empty() ||
+                frame_sync.matches.front().bit_offset != 4 ||
+                frame_sync.matches.front().decode_path != vsat::DecodePathType::AISGMSK) {
+                std::cerr << "Smoke test failed: frame synchronizer did not match AIS type-18 preamble/flag.\n";
+                return 1;
+            }
+            auto parsed_report = report;
+            parsed_report.frame_sync = frame_sync;
+            const auto frame_parse = frame_parser.parse(parsed_report);
+            if (!frame_parse.success ||
+                frame_field_value(frame_parse, "message_profile") != "ClassB_Position_Report" ||
+                frame_field_value(frame_parse, "position_report_class") != "ClassB" ||
+                frame_field_value(frame_parse, "station_type") != "ClassB_Position" ||
+                frame_field_value(frame_parse, "display_flag") != "yes" ||
+                frame_field_value(frame_parse, "assigned_mode_flag") != "yes" ||
+                frame_field_value(frame_parse, "deep_decode_stage") != "ais_classb_position_report_parsed") {
+                std::cerr << "Smoke test failed: AIS type-18 parser did not expose Class-B position fields.\n";
+                return 1;
+            }
+        }
+
+        {
+            std::vector<int> bits = {1, 1, 0, 0};
+            append_bits(bits, alternating_bits(24, 0));
+            append_bits(bits, bits_from_u32(0x7E, 8));
+            append_bits(bits, build_ais_message24_part_a_bits(0, 413222333U, "SMALL BOAT"));
+            const auto report = make_frame_sync_target(
+                bits,
+                vsat::DecodePathType::AISGMSK,
+                vsat::FrameSyncStrategyType::BurstPreambleCorrelation,
+                160);
+            const auto frame_sync = synchronizer.synchronize(report);
+            if (!frame_sync.ready_for_decode ||
+                frame_sync.matches.empty() ||
+                frame_sync.matches.front().bit_offset != 4 ||
+                frame_sync.matches.front().decode_path != vsat::DecodePathType::AISGMSK) {
+                std::cerr << "Smoke test failed: frame synchronizer did not match AIS type-24 Part A preamble/flag.\n";
+                return 1;
+            }
+            auto parsed_report = report;
+            parsed_report.frame_sync = frame_sync;
+            const auto frame_parse = frame_parser.parse(parsed_report);
+            if (!frame_parse.success ||
+                frame_field_value(frame_parse, "message_profile") != "ClassB_Static_Data" ||
+                frame_field_value(frame_parse, "static_report_part") != "PartA_VesselName" ||
+                frame_field_value(frame_parse, "vessel_name") != "SMALL BOAT" ||
+                frame_field_value(frame_parse, "station_type") != "ClassB_StaticPartA" ||
+                frame_field_value(frame_parse, "deep_decode_stage") != "ais_classb_static_part_a_parsed") {
+                std::cerr << "Smoke test failed: AIS type-24 Part A parser did not expose vessel-name fields.\n";
+                return 1;
+            }
+        }
+
+        {
+            std::vector<int> bits = {0, 0, 1, 1};
+            append_bits(bits, alternating_bits(24, 0));
+            append_bits(bits, bits_from_u32(0x7E, 8));
+            append_bits(bits, build_ais_message24_part_b_bits(0, 413222333U, 36, "VEND123", "BXT8899", 12, 20, 3, 4));
+            const auto report = make_frame_sync_target(
+                bits,
+                vsat::DecodePathType::AISGMSK,
+                vsat::FrameSyncStrategyType::BurstPreambleCorrelation,
+                162);
+            const auto frame_sync = synchronizer.synchronize(report);
+            if (!frame_sync.ready_for_decode ||
+                frame_sync.matches.empty() ||
+                frame_sync.matches.front().bit_offset != 4 ||
+                frame_sync.matches.front().decode_path != vsat::DecodePathType::AISGMSK) {
+                std::cerr << "Smoke test failed: frame synchronizer did not match AIS type-24 Part B preamble/flag.\n";
+                return 1;
+            }
+            auto parsed_report = report;
+            parsed_report.frame_sync = frame_sync;
+            const auto frame_parse = frame_parser.parse(parsed_report);
+            if (!frame_parse.success ||
+                frame_field_value(frame_parse, "static_report_part") != "PartB_VesselDetails" ||
+                frame_field_value(frame_parse, "vendor_id") != "VEND123" ||
+                frame_field_value(frame_parse, "call_sign") != "BXT8899" ||
+                frame_field_value(frame_parse, "ship_type_hint") != "sailing" ||
+                frame_field_value(frame_parse, "station_type") != "ClassB_StaticPartB" ||
+                frame_field_value(frame_parse, "deep_decode_stage") != "ais_classb_static_part_b_parsed") {
+                std::cerr << "Smoke test failed: AIS type-24 Part B parser did not expose vessel-detail fields.\n";
+                return 1;
+            }
+        }
+
+        {
             std::vector<int> bits = {0, 1, 0, 1};
             append_bits(bits, alternating_bits(16, 1));
             append_bits(bits, bits_from_u32(0xA5C3F0, 24));
@@ -1573,6 +1783,123 @@ int main() {
         }
 
         {
+            std::vector<int> bits = {1, 1, 0, 1};
+            append_bits(
+                bits,
+                build_dvb_bbheader_bits(
+                    3,
+                    0,
+                    0,
+                    0,
+                    0,
+                    1,
+                    0,
+                    1504,
+                    1504,
+                    0x47,
+                    0));
+            append_byte_bits(bits, 0x47);
+            append_byte_bits(bits, 0x41);
+            append_byte_bits(bits, 0x00);
+            append_byte_bits(bits, 0x10);
+            append_byte_bits(bits, 0x00);
+            append_byte_bits(bits, 0x02);
+            append_byte_bits(bits, 0xB0);
+            append_byte_bits(bits, 0x12);
+            append_byte_bits(bits, 0x00);
+            append_byte_bits(bits, 0x01);
+            append_byte_bits(bits, 0xC1);
+            append_byte_bits(bits, 0x00);
+            append_byte_bits(bits, 0x00);
+            append_byte_bits(bits, 0xE1);
+            append_byte_bits(bits, 0x01);
+            append_byte_bits(bits, 0xF0);
+            append_byte_bits(bits, 0x00);
+            append_byte_bits(bits, 0x1B);
+            append_byte_bits(bits, 0xE1);
+            append_byte_bits(bits, 0x01);
+            append_byte_bits(bits, 0xF0);
+            append_byte_bits(bits, 0x00);
+            append_byte_bits(bits, 0x00);
+            append_byte_bits(bits, 0x00);
+            append_byte_bits(bits, 0x00);
+            append_byte_bits(bits, 0x00);
+            for (int fill = 0; fill < 162; ++fill) {
+                append_byte_bits(bits, 0xFF);
+            }
+            const auto report = make_frame_sync_target(
+                bits,
+                vsat::DecodePathType::DVBS2BasebandFrame,
+                vsat::FrameSyncStrategyType::BBHeaderSearch,
+                512);
+            const auto frame_sync = synchronizer.synchronize(report);
+            if (!frame_sync.ready_for_decode ||
+                frame_sync.matches.empty() ||
+                frame_sync.matches.front().decode_path != vsat::DecodePathType::DVBS2BasebandFrame) {
+                std::cerr << "Smoke test failed: frame synchronizer did not match DVB PMT BBHEADER.\n";
+                return 1;
+            }
+            auto parsed_report = report;
+            parsed_report.frame_sync = frame_sync;
+            const auto frame_parse = frame_parser.parse(parsed_report);
+            if (!frame_parse.success ||
+                frame_field_value(frame_parse, "mpeg_table_name") != "PMT" ||
+                frame_field_value(frame_parse, "pmt_program_number") != "1" ||
+                frame_field_value(frame_parse, "pmt_pcr_pid") != "257" ||
+                frame_field_value(frame_parse, "pmt_stream_type_0_name") != "H264_AVC_Video" ||
+                frame_field_value(frame_parse, "pmt_elementary_pid_0") != "257" ||
+                frame_field_value(frame_parse, "deep_decode_stage") != "mpeg_pmt_section_parsed") {
+                std::cerr << "Smoke test failed: DVB parser did not expose PMT program-map fields.\n";
+                return 1;
+            }
+        }
+
+        {
+            std::vector<int> bits = {0, 1, 0, 0};
+            append_bits(
+                bits,
+                build_dvb_bbheader_bits(
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    1,
+                    0,
+                    128,
+                    648,
+                    0x00,
+                    0));
+            append_bits(bits, bits_from_u32((1U << 15U) | (1U << 14U) | 64U, 16));
+            append_bits(bits, bits_from_u32(0x0800U, 16));
+            bits.insert(bits.end(), 32, 0);
+            const auto report = make_frame_sync_target(
+                bits,
+                vsat::DecodePathType::DVBS2BasebandFrame,
+                vsat::FrameSyncStrategyType::BBHeaderSearch,
+                64);
+            const auto frame_sync = synchronizer.synchronize(report);
+            if (!frame_sync.ready_for_decode ||
+                frame_sync.matches.empty() ||
+                frame_sync.matches.front().decode_path != vsat::DecodePathType::DVBS2BasebandFrame) {
+                std::cerr << "Smoke test failed: frame synchronizer did not match DVB generic-packet BBHEADER.\n";
+                return 1;
+            }
+            auto parsed_report = report;
+            parsed_report.frame_sync = frame_sync;
+            const auto frame_parse = frame_parser.parse(parsed_report);
+            if (!frame_parse.success ||
+                frame_field_value(frame_parse, "matype1_stream_format") != "generic_packetized" ||
+                frame_field_value(frame_parse, "gse_start_flag") != "yes" ||
+                frame_field_value(frame_parse, "gse_end_flag") != "yes" ||
+                frame_field_value(frame_parse, "gse_protocol_type_hex") != "0x0800" ||
+                frame_field_value(frame_parse, "deep_decode_stage") != "gse_header_fragment_parsed") {
+                std::cerr << "Smoke test failed: DVB parser did not expose GSE header fields.\n";
+                return 1;
+            }
+        }
+
+        {
             std::vector<int> bits = {0, 1, 1, 0, 1};
             append_bits(bits, bits_from_u32(0x1ACFFC1D, 32));
             std::vector<int> ccsds_header;
@@ -1628,6 +1955,8 @@ int main() {
                 !has_frame_field(frame_parse, "packet_header_offset_bits") ||
                 !has_frame_field(frame_parse, "packet_header_preview_hex") ||
                 !has_frame_field(frame_parse, "packet_body_preview_hex") ||
+                !has_frame_field(frame_parse, "space_packet_secondary_header_preview_hex") ||
+                !has_frame_field(frame_parse, "space_packet_user_data_preview_hex") ||
                 !has_frame_field(frame_parse, "packet_truncation_status") ||
                 !has_frame_field(frame_parse, "space_packet_route_key") ||
                 !has_frame_field(frame_parse, "deep_decode_stage")) {
@@ -1672,6 +2001,56 @@ int main() {
                 !has_frame_field(frame_parse, "payload_fragment_preview_hex") ||
                 !has_frame_field(frame_parse, "deep_decode_stage")) {
                 std::cerr << "Smoke test failed: TT&C parser did not expose L4 command decomposition.\n";
+                return 1;
+            }
+        }
+
+        {
+            vsat::TargetReport report;
+            report.parameters.center_frequency_hz = 1575.42e6;
+            report.parameters.bandwidth_hz = 2.0e6;
+            report.constellation_features.frequency_offset_hz = -1250.0;
+            report.constellation_features.frequency_coherence = 0.88;
+            report.iq_capture.sample_rate_hz = 4.0e6;
+            report.iq_capture.samples.assign(256, std::complex<float>(1.0f, 0.0f));
+            report.protocol.success = true;
+            report.protocol.handoff.valid = true;
+            append_bits(report.protocol.handoff.hard_bits, bits_from_u32(0x8BU << 22U, 30));
+            append_bits(report.protocol.handoff.hard_bits, bits_from_u32((12345U << 13U) | (1U << 12U) | (3U << 8U), 30));
+            report.protocol.handoff.hard_bits.insert(report.protocol.handoff.hard_bits.end(), 60, 0);
+            report.protocol.handoff.bit_count = report.protocol.handoff.hard_bits.size();
+            report.protocol.signal_matches.push_back(
+                {"GNSS_GPS_L1_Galileo_E1", "L1", vsat::ProtocolFamily::NavigationSpreadSpectrum, 0.0, 0.0, 0.92, "BPSK_spread", "RHCP", "navigation", ""});
+            report.protocol.recommended_signal_match_index = 0;
+            report.frame_sync.ready_for_decode = true;
+            report.frame_sync.recommended_match_index = 0;
+            report.frame_sync.matches.push_back(
+                {vsat::DecodePathType::NavigationSpreadAcquisition,
+                 vsat::FrameSyncStrategyType::CodePhaseSearch,
+                 true,
+                 0.90,
+                 0,
+                 0,
+                 0,
+                 report.protocol.handoff.bit_count,
+                 0,
+                 0,
+                 "GNSS_NAV_WORD",
+                 "coarse_prn_candidate=G08, secondary_prn_candidate=G10, carrier_doppler_estimate_hz=-1250.0, code_phase_estimate_chips=512.25, code_phase_residual_chips=0.25, carrier_lock_state=carrier_lock_ready, code_lock_state=code_lock_ready, nav_bit_edge_state=bit_edge_locked, pseudorange_state=pseudorange_ready, nav_data_state=nav_word_sync_ready, tracking_loop_bandwidth_hz=15.0, capture_result_state=coarse_capture_ready, tracking_handoff_state=tracking_handoff_ready, acquisition_quality=0.9200, prn_search_set=G01-G32, prn_candidate_count=32",
+                 0,
+                 report.protocol.handoff.bit_count,
+                 true,
+                 1.0,
+                 "Navigation_Acquisition_IQ_and_Bits_tracking_ready"});
+
+            const auto frame_parse = frame_parser.parse(report);
+            if (!frame_parse.success ||
+                frame_parse.path != vsat::DecodePathType::NavigationSpreadAcquisition ||
+                frame_field_value(frame_parse, "gps_lnav_preamble_valid") != "yes" ||
+                frame_field_value(frame_parse, "gps_lnav_subframe_id") != "3" ||
+                frame_field_value(frame_parse, "gps_lnav_subframe_name") != "Ephemeris_2" ||
+                frame_field_value(frame_parse, "nav_word_alignment_state") != "gps_lnav_preamble_locked") {
+                std::cerr << "Smoke test failed: GNSS parser did not expose GPS LNAV word fields.\n";
                 return 1;
             }
         }
@@ -2096,6 +2475,8 @@ int main() {
             report.frame_parse.fields.push_back({"packet_apid", "2047", 0.82});
             report.frame_parse.fields.push_back({"packet_sequence_count", "42", 0.80});
             report.frame_parse.fields.push_back({"packet_body_preview_hex", "0xDEADBEEF", 0.76});
+            report.frame_parse.fields.push_back({"space_packet_secondary_header_preview_hex", "0x1122", 0.74});
+            report.frame_parse.fields.push_back({"space_packet_user_data_preview_hex", "0x334455", 0.72});
             report.frame_parse.fields.push_back({"deep_decode_stage", "ccsds_space_packet_body_parsed", 0.84});
             report.frame_parse.fields.push_back({"deep_decode_scope", "space_packet_payload_zone", 0.80});
             report.frame_parse.fields.push_back({"deep_decode_contract", "ccsds_packet_body_ready", 0.78});
@@ -2108,6 +2489,7 @@ int main() {
                 final_decode.result_type != "CCSDS_SpacePacket" ||
                 final_decode.route_key != "SC77_VC1_APID2047" ||
                 final_field_value(final_decode, "packet_apid") != "2047" ||
+                final_field_value(final_decode, "space_packet_secondary_header_preview_hex") != "0x1122" ||
                 final_field_value(final_decode, "final_terminal_reason") != "ccsds_space_packet_route_and_body_ready" ||
                 final_field_value(final_decode, "final_standard_family") != "public_standard") {
                 std::cerr << "Smoke test failed: final decoder did not materialize CCSDS deep result.\n";
@@ -2148,6 +2530,63 @@ int main() {
 
         {
             vsat::TargetReport report;
+            report.classification.type = vsat::ModulationType::QPSK;
+            report.classification.confidence = 0.84;
+            report.demodulation.quality_score = 0.80;
+            report.protocol.family = vsat::ProtocolFamily::DVBS2;
+            report.frame_parse.success = true;
+            report.frame_parse.path = vsat::DecodePathType::DVBS2BasebandFrame;
+            report.frame_parse.fields.push_back({"matype1_stream_format", "TS", 0.86});
+            report.frame_parse.fields.push_back({"mpeg_table_name", "PMT", 0.84});
+            report.frame_parse.fields.push_back({"pmt_program_number", "1", 0.82});
+            report.frame_parse.fields.push_back({"pmt_pcr_pid", "257", 0.80});
+            report.frame_parse.fields.push_back({"pmt_stream_type_0_name", "H264_AVC_Video", 0.80});
+            report.frame_parse.fields.push_back({"pmt_elementary_pid_0", "257", 0.80});
+            report.frame_parse.fields.push_back({"deep_decode_stage", "mpeg_pmt_section_parsed", 0.84});
+            report.frame_parse.fields.push_back({"deep_decode_scope", "mpeg_ts_program_map", 0.80});
+            report.frame_parse.fields.push_back({"deep_decode_contract", "mpeg_ts_program_router_ready", 0.78});
+            report.frame_parse.fields.push_back({"l4_contract_ready", "yes", 0.84});
+            report.sorted = sorter.classify(report);
+
+            const auto final_decode = final_decoder.decode(report);
+            if (!final_decode.success ||
+                !final_decode.terminal ||
+                final_decode.route_key != "PMT_PRG_1_ESPID_257" ||
+                final_field_value(final_decode, "pmt_stream_type_0_name") != "H264_AVC_Video") {
+                std::cerr << "Smoke test failed: final decoder did not materialize DVB PMT deep result.\n";
+                return 1;
+            }
+        }
+
+        {
+            vsat::TargetReport report;
+            report.classification.type = vsat::ModulationType::QPSK;
+            report.classification.confidence = 0.82;
+            report.demodulation.quality_score = 0.78;
+            report.protocol.family = vsat::ProtocolFamily::DVBS2;
+            report.frame_parse.success = true;
+            report.frame_parse.path = vsat::DecodePathType::DVBS2BasebandFrame;
+            report.frame_parse.fields.push_back({"matype1_stream_format", "generic_packetized", 0.84});
+            report.frame_parse.fields.push_back({"gse_packet_state", "complete_pdu_candidate", 0.80});
+            report.frame_parse.fields.push_back({"gse_protocol_type_hex", "0x0800", 0.78});
+            report.frame_parse.fields.push_back({"deep_decode_stage", "gse_header_fragment_parsed", 0.84});
+            report.frame_parse.fields.push_back({"deep_decode_scope", "bbframe_gse_payload", 0.80});
+            report.frame_parse.fields.push_back({"deep_decode_contract", "gse_packet_router_ready", 0.78});
+            report.frame_parse.fields.push_back({"l4_contract_ready", "yes", 0.84});
+            report.sorted = sorter.classify(report);
+
+            const auto final_decode = final_decoder.decode(report);
+            if (!final_decode.success ||
+                !final_decode.terminal ||
+                final_field_value(final_decode, "gse_packet_state") != "complete_pdu_candidate" ||
+                final_field_value(final_decode, "gse_protocol_type_hex") != "0x0800") {
+                std::cerr << "Smoke test failed: final decoder did not materialize DVB GSE deep result.\n";
+                return 1;
+            }
+        }
+
+        {
+            vsat::TargetReport report;
             report.classification.type = vsat::ModulationType::BPSK;
             report.classification.confidence = 0.80;
             report.demodulation.quality_score = 0.78;
@@ -2159,6 +2598,8 @@ int main() {
             report.frame_parse.fields.push_back({"carrier_doppler_estimate_hz", "-2450", 0.80});
             report.frame_parse.fields.push_back({"code_phase_estimate_chips", "512.5", 0.78});
             report.frame_parse.fields.push_back({"measurement_products_ready", "yes", 0.80});
+            report.frame_parse.fields.push_back({"gps_lnav_preamble_valid", "yes", 0.80});
+            report.frame_parse.fields.push_back({"gps_lnav_subframe_name", "Ephemeris_2", 0.78});
             report.frame_parse.fields.push_back({"deep_decode_stage", "gnss_observables_ready", 0.84});
             report.frame_parse.fields.push_back({"deep_decode_scope", "gnss_tracking_observables", 0.80});
             report.frame_parse.fields.push_back({"deep_decode_contract", "gnss_measurement_handoff_ready", 0.78});
@@ -2171,6 +2612,7 @@ int main() {
                 final_decode.result_type != "GNSS_Observables" ||
                 final_decode.route_key != "GPS_L1_CA_G12" ||
                 final_field_value(final_decode, "top_prn_candidate") != "G12" ||
+                final_field_value(final_decode, "gps_lnav_subframe_name") != "Ephemeris_2" ||
                 final_field_value(final_decode, "final_terminal_reason") != "gnss_observables_handoff_ready") {
                 std::cerr << "Smoke test failed: final decoder did not materialize GNSS deep result.\n";
                 return 1;
