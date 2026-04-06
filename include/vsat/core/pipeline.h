@@ -4,6 +4,7 @@
 #include "vsat/core/constellation_feature_extractor.h"
 #include "vsat/core/demodulator.h"
 #include "vsat/core/emitter_identifier.h"
+#include "vsat/core/final_decoder.h"
 #include "vsat/core/frame_parser.h"
 #include "vsat/core/frame_synchronizer.h"
 #include "vsat/core/iq_synchronizer.h"
@@ -38,6 +39,7 @@ private:
     FrameSynchronizer frame_synchronizer_;
     FrameParser frame_parser_;
     ResultSorter result_sorter_;
+    FinalDecoder final_decoder_;
 };
 
 }  // namespace vsat

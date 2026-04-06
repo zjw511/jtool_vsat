@@ -242,6 +242,25 @@ void print_sorted_report(const vsat::SortedSignalResult& sorted) {
     std::cout << "  Sort Note: " << sorted.note << "\n";
 }
 
+void print_final_decode_report(const vsat::FinalDecodeResult& final_decode) {
+    std::cout << "  Final Decode Success: " << (final_decode.success ? "yes" : "no") << "\n";
+    std::cout << "  Final Decode Terminal: " << (final_decode.terminal ? "yes" : "no") << "\n";
+    std::cout << "  Final Decode Plugin Backed: " << (final_decode.plugin_backed ? "yes" : "no") << "\n";
+    std::cout << "  Final Decode Stage: " << final_decode.stage << "\n";
+    std::cout << "  Final Decode Type: " << final_decode.result_type << "\n";
+    std::cout << "  Final Decode Label: " << final_decode.primary_label << "\n";
+    std::cout << "  Final Decode Route Key: " << final_decode.route_key << "\n";
+    std::cout << "  Final Decode Contract: " << final_decode.contract << "\n";
+    std::cout << "  Final Decode Confidence: " << final_decode.confidence << "\n";
+    std::cout << "  Final Decode Fields: " << final_decode.fields.size() << "\n";
+    for (const auto& field : final_decode.fields) {
+        std::cout << "    Final Field: " << field.name
+                  << "=" << field.value
+                  << " (" << field.confidence << ")\n";
+    }
+    std::cout << "  Final Decode Note: " << final_decode.note << "\n";
+}
+
 std::vector<std::size_t> sorted_target_indices(const std::vector<vsat::TargetReport>& reports) {
     std::vector<std::size_t> indices;
     indices.reserve(reports.size());
@@ -316,6 +335,7 @@ void print_report(const std::vector<vsat::TargetReport>& reports) {
         print_frame_sync_report(report.frame_sync);
         print_frame_parse_report(report.frame_parse);
         print_sorted_report(report.sorted);
+        print_final_decode_report(report.final_decode);
     }
 
     const auto sorted_indices = sorted_target_indices(reports);
@@ -515,6 +535,16 @@ void print_parity_report(const std::vector<vsat::TargetReport>& reports) {
                   << ",sorter=" << report.sorted.sorter_name
                   << ",sort_confidence=" << report.sorted.confidence
                   << ",sort_public_standard=" << (report.sorted.public_standard ? 1 : 0)
+                  << ",final_decode_success=" << (report.final_decode.success ? 1 : 0)
+                  << ",final_decode_terminal=" << (report.final_decode.terminal ? 1 : 0)
+                  << ",final_decode_plugin_backed=" << (report.final_decode.plugin_backed ? 1 : 0)
+                  << ",final_decode_stage=" << report.final_decode.stage
+                  << ",final_decode_type=" << report.final_decode.result_type
+                  << ",final_decode_label=" << report.final_decode.primary_label
+                  << ",final_decode_route=" << report.final_decode.route_key
+                  << ",final_decode_contract=" << report.final_decode.contract
+                  << ",final_decode_fields=" << report.final_decode.fields.size()
+                  << ",final_decode_confidence=" << report.final_decode.confidence
                   << ",emitter_id=" << report.emitter.emitter_id
                   << ",emitter_confidence=" << report.emitter.confidence
                   << ",mod=" << vsat::to_string(report.classification.type)
@@ -653,6 +683,16 @@ void print_parity_report(const std::vector<vsat::TargetReport>& reports) {
             std::cout << "TARGET_PROTOCOL_FIELD"
                       << ",target=" << (index + 1)
                       << ",field_group=parsed"
+                      << ",field=" << field.name
+                      << ",value=" << field.value
+                      << ",confidence=" << field.confidence
+                      << "\n";
+        }
+
+        for (std::size_t field_index = 0; field_index < report.final_decode.fields.size(); ++field_index) {
+            const auto& field = report.final_decode.fields[field_index];
+            std::cout << "TARGET_DECODE_RESULT_FIELD"
+                      << ",target=" << (index + 1)
                       << ",field=" << field.name
                       << ",value=" << field.value
                       << ",confidence=" << field.confidence

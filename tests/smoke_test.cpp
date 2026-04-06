@@ -1,4 +1,5 @@
 #include "vsat/core/demodulator.h"
+#include "vsat/core/final_decoder.h"
 #include "vsat/core/frame_parser.h"
 #include "vsat/core/frame_synchronizer.h"
 #include "vsat/core/iq_file_io.h"
@@ -309,6 +310,24 @@ std::string frame_field_value(
     const vsat::FrameParseResult& frame_parse,
     const std::string& name) {
     for (const auto& field : frame_parse.fields) {
+        if (field.name == name) {
+            return field.value;
+        }
+    }
+    return "";
+}
+
+bool has_final_field(const vsat::FinalDecodeResult& final_decode, const std::string& name) {
+    for (const auto& field : final_decode.fields) {
+        if (field.name == name) {
+            return true;
+        }
+    }
+    return false;
+}
+
+std::string final_field_value(const vsat::FinalDecodeResult& final_decode, const std::string& name) {
+    for (const auto& field : final_decode.fields) {
         if (field.name == name) {
             return field.value;
         }
@@ -2028,6 +2047,68 @@ int main() {
     }
 
     {
+        vsat::ResultSorter sorter;
+        vsat::FinalDecoder final_decoder;
+
+        {
+            vsat::TargetReport report;
+            report.classification.type = vsat::ModulationType::BPSK;
+            report.classification.confidence = 0.84;
+            report.demodulation.quality_score = 0.80;
+            report.protocol.family = vsat::ProtocolFamily::GenericSatcom;
+            report.frame_parse.success = true;
+            report.frame_parse.path = vsat::DecodePathType::AISGMSK;
+            report.frame_parse.fields.push_back({"message_type", "5", 0.92});
+            report.frame_parse.fields.push_back({"message_profile", "Static_and_Voyage_Data", 0.84});
+            report.frame_parse.fields.push_back({"mmsi", "412345678", 0.90});
+            report.frame_parse.fields.push_back({"deep_decode_stage", "ais_static_voyage_parsed", 0.84});
+            report.frame_parse.fields.push_back({"deep_decode_scope", "ais_static_and_voyage_message", 0.80});
+            report.frame_parse.fields.push_back({"deep_decode_contract", "ais_vessel_registry_ready", 0.78});
+            report.frame_parse.fields.push_back({"l4_contract_ready", "yes", 0.86});
+            report.sorted = sorter.classify(report);
+
+            const auto final_decode = final_decoder.decode(report);
+            if (!final_decode.success ||
+                !final_decode.terminal ||
+                final_decode.result_type != "AIS_Message" ||
+                final_decode.route_key.find("MMSI_412345678") == std::string::npos ||
+                !has_final_field(final_decode, "message_type") ||
+                final_field_value(final_decode, "deep_decode_stage") != "ais_static_voyage_parsed") {
+                std::cerr << "Smoke test failed: final decoder did not materialize AIS deep result.\n";
+                return 1;
+            }
+        }
+
+        {
+            vsat::TargetReport report;
+            report.classification.type = vsat::ModulationType::Unknown;
+            report.classification.confidence = 0.70;
+            report.demodulation.quality_score = 0.62;
+            report.protocol.success = true;
+            report.protocol.family = vsat::ProtocolFamily::GenericSatcom;
+            report.protocol.protocol_name = "Generic_Satcom_Link_candidate";
+            report.protocol.confidence = 0.76;
+            report.protocol.parsed_fields.push_back({"decoder_plugin_family", "generic_satcom", 0.56});
+            report.protocol.parsed_fields.push_back({"decoder_plugin_key", "generic_satcom.custom_payload", 0.56});
+            report.protocol.parsed_fields.push_back({"decoder_plugin_stage", "protocol_identified_plugin_entry", 0.52});
+            report.protocol.parsed_fields.push_back({"decoder_plugin_contract", "plugin.custom_payload.v1", 0.50});
+            report.protocol.parsed_fields.push_back({"service_domain_hint", "private_satcom", 0.48});
+            report.sorted = sorter.classify(report);
+
+            const auto final_decode = final_decoder.decode(report);
+            if (!final_decode.success ||
+                final_decode.terminal ||
+                !final_decode.plugin_backed ||
+                final_decode.result_type != "Plugin_Task" ||
+                final_decode.route_key != "generic_satcom.custom_payload" ||
+                !has_final_field(final_decode, "decoder_plugin_contract")) {
+                std::cerr << "Smoke test failed: final decoder did not materialize protocol-level plugin task.\n";
+                return 1;
+            }
+        }
+    }
+
+    {
         const vsat::ModulationType direct_cases[] = {
             vsat::ModulationType::BPSK,
             vsat::ModulationType::QPSK,
@@ -2559,6 +2640,15 @@ int main() {
              static_cast<std::size_t>(report.frame_sync.recommended_match_index) >=
                  report.frame_sync.matches.size())) {
             std::cerr << "Smoke test failed: frame sync match index is invalid for "
+                      << vsat::to_string(test_case.expected) << ".\n";
+            return 1;
+        }
+
+        if (!report.final_decode.success ||
+            report.final_decode.result_type.empty() ||
+            report.final_decode.stage.empty() ||
+            report.final_decode.note.empty()) {
+            std::cerr << "Smoke test failed: final decode outputs are incomplete for "
                       << vsat::to_string(test_case.expected) << ".\n";
             return 1;
         }

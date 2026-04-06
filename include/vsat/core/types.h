@@ -342,6 +342,20 @@ struct SortedSignalResult {
     std::string note;
 };
 
+struct FinalDecodeResult {
+    bool success = false;
+    bool terminal = false;
+    bool plugin_backed = false;
+    std::string stage;
+    std::string result_type;
+    std::string primary_label;
+    std::string contract;
+    std::string route_key;
+    double confidence = 0.0;
+    std::vector<ProtocolField> fields;
+    std::string note;
+};
+
 struct ProtocolParseResult {
     bool success = false;
     ProtocolFamily family = ProtocolFamily::Unknown;
@@ -378,6 +392,7 @@ struct TargetReport {
     FrameSyncResult frame_sync;
     FrameParseResult frame_parse;
     SortedSignalResult sorted;
+    FinalDecodeResult final_decode;
 };
 
 inline double bin_width_hz(const SpectrumFrame& frame) {

@@ -70,6 +70,7 @@
 7. `SORTED_TARGET`
 8. `SORT_BUCKET_SUMMARY`
 9. `SORT_GROUP_SUMMARY`
+10. `TARGET_DECODE_RESULT_FIELD`
 
 ## 当前覆盖状态（L4）
 
@@ -90,7 +91,8 @@
 
 1. `SORTED_TARGET` 会把满足深解条件的目标提升到 `DeepDecoded`。
 2. `TARGET_FRAME_FIELD` 会输出统一的 `deep_decode_stage / deep_decode_scope / deep_decode_contract / l4_contract_ready`。
-3. 私有链路还会同时保留 `PluginEntry / PluginPrimed / PluginReady` 语义，便于业务侧区分“已识别”和“已具备插件执行条件”。
+3. `AnalyzerPipeline` 现在还会产出统一的 `FinalDecodeResult`，把公开标准深解结果和私有 plugin task 收口成一个最终结果对象。
+4. 私有链路还会同时保留 `PluginEntry / PluginPrimed / PluginReady` 语义，便于业务侧区分“已识别”和“已具备插件执行条件”。
 
 ## 当前边界
 
