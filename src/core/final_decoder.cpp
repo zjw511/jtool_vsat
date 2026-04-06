@@ -229,6 +229,10 @@ std::string route_key_for_path(const TargetReport& report) {
         if (!tsid.empty() && !program.empty() && !pmt_pid.empty()) {
             return "TSID_" + tsid + "_PRG_" + program + "_PMT_" + pmt_pid;
         }
+        const std::string ts_aggregate_route_key = merged_field_value(report, "ts_aggregate_route_key");
+        if (!ts_aggregate_route_key.empty()) {
+            return ts_aggregate_route_key;
+        }
         const std::string table = merged_field_value(report, "mpeg_table_name");
         const std::string pid = merged_field_value(report, "ts_first_packet_pid");
         if (!table.empty() && !pid.empty()) {
@@ -504,6 +508,9 @@ std::string terminal_reason_for_path(const TargetReport& report, bool terminal_r
                 contains_token_ci(merged_field_value(report, "mpeg_section_entry_status"), "complete");
             return section_complete ? "dvb_psi_section_ready" : "dvb_psi_section_fragment_ready";
         }
+        if (contains_token_ci(merged_field_value(report, "ts_multi_packet_visibility_state"), "multiple_complete_packets_visible")) {
+            return "dvb_ts_multipacket_payload_ready";
+        }
         if (contains_token_ci(merged_field_value(report, "ts_first_packet_payload_entry_status"), "complete")) {
             return "dvb_ts_payload_ready";
         }
@@ -666,6 +673,9 @@ void append_path_specific_fields(FinalDecodeResult& result, const TargetReport& 
         append_selected_field(result, report.frame_parse.fields, report, "payload_fragment_status", 0.80);
         append_selected_field(result, report.frame_parse.fields, report, "payload_next_stage", 0.78);
         append_selected_field(result, report.frame_parse.fields, report, "ts_sync_lock", 0.78);
+        append_selected_field(result, report.frame_parse.fields, report, "ts_complete_packets_visible", 0.76);
+        append_selected_field(result, report.frame_parse.fields, report, "ts_partial_packet_tail_bits", 0.64);
+        append_selected_field(result, report.frame_parse.fields, report, "ts_multi_packet_visibility_state", 0.72);
         append_selected_field(result, report.frame_parse.fields, report, "ts_first_packet_sync_valid", 0.78);
         append_selected_field(result, report.frame_parse.fields, report, "ts_first_packet_adaptation_length", 0.74);
         append_selected_field(result, report.frame_parse.fields, report, "ts_first_packet_adaptation_flags_hex", 0.70);
@@ -682,6 +692,17 @@ void append_path_specific_fields(FinalDecodeResult& result, const TargetReport& 
         append_selected_field(result, report.frame_parse.fields, report, "ts_first_packet_scrambling_state", 0.70);
         append_selected_field(result, report.frame_parse.fields, report, "ts_packet_route_key", 0.72);
         append_selected_field(result, report.frame_parse.fields, report, "ts_payload_route_key", 0.70);
+        append_selected_field(result, report.frame_parse.fields, report, "ts_second_packet_sync_valid", 0.72);
+        append_selected_field(result, report.frame_parse.fields, report, "ts_second_packet_pid", 0.72);
+        append_selected_field(result, report.frame_parse.fields, report, "ts_second_packet_payload_unit_start", 0.70);
+        append_selected_field(result, report.frame_parse.fields, report, "ts_second_packet_continuity_counter", 0.70);
+        append_selected_field(result, report.frame_parse.fields, report, "ts_second_packet_scrambling_state", 0.68);
+        append_selected_field(result, report.frame_parse.fields, report, "ts_second_packet_payload_expected_bytes", 0.66);
+        append_selected_field(result, report.frame_parse.fields, report, "ts_second_packet_payload_visible_bytes", 0.66);
+        append_selected_field(result, report.frame_parse.fields, report, "ts_second_packet_payload_entry_status", 0.64);
+        append_selected_field(result, report.frame_parse.fields, report, "ts_second_packet_route_key", 0.66);
+        append_selected_field(result, report.frame_parse.fields, report, "ts_continuity_span_state", 0.68);
+        append_selected_field(result, report.frame_parse.fields, report, "ts_aggregate_route_key", 0.68);
         append_selected_field(result, report.frame_parse.fields, report, "mpeg_table_id", 0.76);
         append_selected_field(result, report.frame_parse.fields, report, "mpeg_table_name", 0.80);
         append_selected_field(result, report.frame_parse.fields, report, "mpeg_table_extension", 0.72);

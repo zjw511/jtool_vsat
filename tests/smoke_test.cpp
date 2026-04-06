@@ -2238,8 +2238,18 @@ int main() {
                 match.payload_coverage <= 0.0 ||
                 frame_field_value(frame_parse, "matype1_stream_format") != "transport_stream" ||
                 frame_field_value(frame_parse, "matype1_rolloff_hint") != "0.25" ||
+                frame_field_value(frame_parse, "ts_complete_packets_visible") != "2" ||
+                frame_field_value(frame_parse, "ts_partial_packet_tail_bits") != "0" ||
+                frame_field_value(frame_parse, "ts_multi_packet_visibility_state") != "multiple_complete_packets_visible" ||
                 frame_field_value(frame_parse, "ts_first_packet_sync_valid") != "yes" ||
                 frame_field_value(frame_parse, "ts_first_packet_pid") != "0" ||
+                frame_field_value(frame_parse, "ts_first_packet_payload_visible_bytes") != "184" ||
+                frame_field_value(frame_parse, "ts_second_packet_sync_valid") != "yes" ||
+                frame_field_value(frame_parse, "ts_second_packet_pid") != "256" ||
+                frame_field_value(frame_parse, "ts_second_packet_continuity_counter") != "1" ||
+                frame_field_value(frame_parse, "ts_second_packet_payload_entry_status") != "complete_payload_visible" ||
+                frame_field_value(frame_parse, "ts_continuity_span_state") != "pid_transition_visible" ||
+                frame_field_value(frame_parse, "ts_aggregate_route_key") != "PID_0_CC_0_TO_PID_256_CC_1" ||
                 !has_frame_field(frame_parse, "payload_preview_hex") ||
                 !has_frame_field(frame_parse, "ts_first_packet_header_hex") ||
                 !has_frame_field(frame_parse, "ts_first_packet_payload_unit_start") ||
@@ -3485,6 +3495,49 @@ int main() {
                 final_field_value(final_decode, "final_terminal_reason") != "dvb_psi_section_ready" ||
                 final_field_value(final_decode, "final_standard_family") != "public_standard") {
                 std::cerr << "Smoke test failed: final decoder did not materialize DVB deep result.\n";
+                return 1;
+            }
+        }
+
+        {
+            vsat::TargetReport report;
+            report.classification.type = vsat::ModulationType::QPSK;
+            report.classification.confidence = 0.83;
+            report.demodulation.quality_score = 0.79;
+            report.protocol.family = vsat::ProtocolFamily::DVBS2;
+            report.frame_parse.success = true;
+            report.frame_parse.path = vsat::DecodePathType::DVBS2BasebandFrame;
+            report.frame_parse.fields.push_back({"matype1_stream_format", "TS", 0.86});
+            report.frame_parse.fields.push_back({"bbheader_crc_valid", "yes", 0.84});
+            report.frame_parse.fields.push_back({"ts_sync_lock", "ts_sync_locked", 0.82});
+            report.frame_parse.fields.push_back({"ts_complete_packets_visible", "2", 0.78});
+            report.frame_parse.fields.push_back({"ts_partial_packet_tail_bits", "0", 0.66});
+            report.frame_parse.fields.push_back({"ts_multi_packet_visibility_state", "multiple_complete_packets_visible", 0.74});
+            report.frame_parse.fields.push_back({"ts_first_packet_sync_valid", "yes", 0.78});
+            report.frame_parse.fields.push_back({"ts_first_packet_pid", "0", 0.76});
+            report.frame_parse.fields.push_back({"ts_first_packet_payload_entry_status", "complete_payload_visible", 0.74});
+            report.frame_parse.fields.push_back({"ts_second_packet_sync_valid", "yes", 0.74});
+            report.frame_parse.fields.push_back({"ts_second_packet_pid", "256", 0.74});
+            report.frame_parse.fields.push_back({"ts_second_packet_payload_entry_status", "complete_payload_visible", 0.70});
+            report.frame_parse.fields.push_back({"ts_continuity_span_state", "pid_transition_visible", 0.68});
+            report.frame_parse.fields.push_back({"ts_aggregate_route_key", "PID_0_CC_0_TO_PID_256_CC_1", 0.70});
+            report.frame_parse.fields.push_back({"deep_decode_stage", "mpeg_ts_packet_header_parsed", 0.82});
+            report.frame_parse.fields.push_back({"deep_decode_scope", "mpeg_ts_packet", 0.78});
+            report.frame_parse.fields.push_back({"deep_decode_contract", "mpeg_ts_packet_router_ready", 0.76});
+            report.frame_parse.fields.push_back({"l4_contract_ready", "yes", 0.82});
+            report.sorted = sorter.classify(report);
+
+            const auto final_decode = final_decoder.decode(report);
+            if (!final_decode.success ||
+                !final_decode.terminal ||
+                final_decode.route_key != "PID_0_CC_0_TO_PID_256_CC_1" ||
+                final_field_value(final_decode, "ts_complete_packets_visible") != "2" ||
+                final_field_value(final_decode, "ts_multi_packet_visibility_state") != "multiple_complete_packets_visible" ||
+                final_field_value(final_decode, "ts_second_packet_pid") != "256" ||
+                final_field_value(final_decode, "ts_continuity_span_state") != "pid_transition_visible" ||
+                final_field_value(final_decode, "ts_aggregate_route_key") != "PID_0_CC_0_TO_PID_256_CC_1" ||
+                final_field_value(final_decode, "final_terminal_reason") != "dvb_ts_multipacket_payload_ready") {
+                std::cerr << "Smoke test failed: final decoder did not materialize DVB TS multi-packet result.\n";
                 return 1;
             }
         }

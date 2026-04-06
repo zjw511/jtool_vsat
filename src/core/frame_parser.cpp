@@ -4068,6 +4068,26 @@ FrameParseResult parse_dvb_bbheader(const TargetReport& report, const FrameSyncM
         result.fields.push_back(make_field("ts_packet_slots_visible", std::to_string(ts_slots_visible), 0.80));
         result.fields.push_back(make_field("ts_sync_matches_visible", std::to_string(ts_sync_matches), 0.80));
         result.fields.push_back(make_field("ts_sync_lock", ts_sync_lock, ts_sync_matches > 0U ? 0.82 : 0.54));
+        const std::size_t ts_visible_window_bits =
+            syncd_visible_offset <= result.payload_bit_length ? (result.payload_bit_length - syncd_visible_offset) : 0U;
+        const std::size_t ts_complete_packets_visible = upl > 0U ? (ts_visible_window_bits / upl) : 0U;
+        const std::size_t ts_partial_packet_tail_bits = upl > 0U ? (ts_visible_window_bits % upl) : 0U;
+        result.fields.push_back(make_field(
+            "ts_complete_packets_visible",
+            std::to_string(ts_complete_packets_visible),
+            ts_complete_packets_visible > 0U ? 0.78 : 0.48));
+        result.fields.push_back(make_field(
+            "ts_partial_packet_tail_bits",
+            std::to_string(ts_partial_packet_tail_bits),
+            ts_partial_packet_tail_bits > 0U ? 0.64 : 0.54));
+        result.fields.push_back(make_field(
+            "ts_multi_packet_visibility_state",
+            ts_complete_packets_visible >= 2U
+                ? "multiple_complete_packets_visible"
+                : (ts_complete_packets_visible == 1U
+                       ? (ts_partial_packet_tail_bits > 0U ? "single_packet_plus_partial_tail" : "single_packet_only")
+                       : (ts_partial_packet_tail_bits > 0U ? "partial_packet_only" : "no_complete_packet_visible")),
+            ts_complete_packets_visible >= 1U ? 0.74 : 0.48));
         const std::size_t ts_header_offset = result.payload_bit_offset + syncd_visible_offset;
         if (ts_header_offset + 32U <= report.protocol.handoff.hard_bits.size()) {
             unsigned sync_visible = 0;
@@ -4172,9 +4192,15 @@ FrameParseResult parse_dvb_bbheader(const TargetReport& report, const FrameSyncM
                     std::to_string(ts_payload_expected_bytes),
                     payload_visible ? 0.70 : 0.56));
                 if (payload_visible && ts_payload_offset <= report.protocol.handoff.hard_bits.size()) {
+                    const std::size_t ts_packet_slot_end =
+                        std::min(report.protocol.handoff.hard_bits.size(), ts_header_offset + upl);
                     result.fields.push_back(make_field("ts_payload_offset_bits", std::to_string(ts_payload_offset), 0.74));
                     const std::size_t ts_payload_visible_bits =
-                        available_bits(report.protocol.handoff.hard_bits, ts_payload_offset);
+                        ts_payload_offset < ts_packet_slot_end
+                            ? std::min(
+                                  available_bits(report.protocol.handoff.hard_bits, ts_payload_offset),
+                                  ts_packet_slot_end - ts_payload_offset)
+                            : 0U;
                     const std::size_t ts_payload_visible_bytes = ts_payload_visible_bits / 8U;
                     const std::size_t ts_payload_remaining_bytes =
                         ts_payload_expected_bytes > ts_payload_visible_bytes
@@ -4627,6 +4653,128 @@ FrameParseResult parse_dvb_bbheader(const TargetReport& report, const FrameSyncM
                             }
                         }
                     }
+                }
+
+                if (ts_complete_packets_visible >= 2U) {
+                    const std::size_t ts_second_packet_offset = ts_header_offset + upl;
+                    if (ts_second_packet_offset + 32U <= report.protocol.handoff.hard_bits.size()) {
+                        unsigned second_sync_visible = 0;
+                        unsigned second_tei = 0;
+                        unsigned second_pusi = 0;
+                        unsigned second_priority = 0;
+                        unsigned second_pid = 0;
+                        unsigned second_scrambling = 0;
+                        unsigned second_adaptation_control = 0;
+                        unsigned second_continuity_counter = 0;
+                        if (read_bits(report.protocol.handoff.hard_bits, ts_second_packet_offset, 8U, second_sync_visible) &&
+                            read_bits(report.protocol.handoff.hard_bits, ts_second_packet_offset + 8U, 1U, second_tei) &&
+                            read_bits(report.protocol.handoff.hard_bits, ts_second_packet_offset + 9U, 1U, second_pusi) &&
+                            read_bits(report.protocol.handoff.hard_bits, ts_second_packet_offset + 10U, 1U, second_priority) &&
+                            read_bits(report.protocol.handoff.hard_bits, ts_second_packet_offset + 11U, 13U, second_pid) &&
+                            read_bits(report.protocol.handoff.hard_bits, ts_second_packet_offset + 24U, 2U, second_scrambling) &&
+                            read_bits(report.protocol.handoff.hard_bits, ts_second_packet_offset + 26U, 2U, second_adaptation_control) &&
+                            read_bits(report.protocol.handoff.hard_bits, ts_second_packet_offset + 28U, 4U, second_continuity_counter)) {
+                            result.fields.push_back(make_field("ts_second_packet_sync_byte", format_hex(second_sync_visible, 2), 0.80));
+                            result.fields.push_back(make_field(
+                                "ts_second_packet_sync_valid",
+                                second_sync_visible == sync ? "yes" : "no",
+                                second_sync_visible == sync ? 0.80 : 0.40));
+                            result.fields.push_back(make_field("ts_second_packet_pid", std::to_string(second_pid), 0.78));
+                            result.fields.push_back(make_field(
+                                "ts_second_packet_payload_unit_start",
+                                second_pusi != 0U ? "yes" : "no",
+                                0.74));
+                            result.fields.push_back(make_field(
+                                "ts_second_packet_transport_error",
+                                second_tei != 0U ? "yes" : "no",
+                                0.70));
+                            result.fields.push_back(make_field(
+                                "ts_second_packet_priority",
+                                second_priority != 0U ? "yes" : "no",
+                                0.70));
+                            result.fields.push_back(make_field(
+                                "ts_second_packet_scrambling_state",
+                                second_scrambling == 0U ? "not_scrambled" : "scrambled_or_controlled",
+                                second_scrambling == 0U ? 0.68 : 0.56));
+                            result.fields.push_back(make_field(
+                                "ts_second_packet_continuity_counter",
+                                std::to_string(second_continuity_counter),
+                                0.72));
+                            result.fields.push_back(make_field(
+                                "ts_second_packet_header_hex",
+                                bits_to_hex_string(report.protocol.handoff.hard_bits, ts_second_packet_offset, 32U),
+                                0.72));
+                            std::size_t second_payload_offset = ts_second_packet_offset + 32U;
+                            unsigned second_adaptation_length = 0U;
+                            const bool second_payload_visible =
+                                second_adaptation_control == 1U || second_adaptation_control == 3U;
+                            if ((second_adaptation_control == 2U || second_adaptation_control == 3U) &&
+                                ts_second_packet_offset + 40U <= report.protocol.handoff.hard_bits.size() &&
+                                read_bits(report.protocol.handoff.hard_bits, ts_second_packet_offset + 32U, 8U, second_adaptation_length)) {
+                                second_payload_offset =
+                                    ts_second_packet_offset + 40U + static_cast<std::size_t>(second_adaptation_length) * 8U;
+                            }
+                            const std::size_t second_payload_expected_bytes =
+                                second_adaptation_control == 1U
+                                    ? 184U
+                                    : (second_adaptation_control == 3U
+                                           ? (second_adaptation_length <= 183U
+                                                  ? 183U - static_cast<std::size_t>(second_adaptation_length)
+                                                  : 0U)
+                                           : 0U);
+                            const std::size_t second_packet_slot_end =
+                                std::min(report.protocol.handoff.hard_bits.size(), ts_second_packet_offset + upl);
+                            const std::size_t second_payload_visible_bits =
+                                second_payload_visible && second_payload_offset < second_packet_slot_end
+                                    ? std::min(
+                                          available_bits(report.protocol.handoff.hard_bits, second_payload_offset),
+                                          second_packet_slot_end - second_payload_offset)
+                                    : 0U;
+                            const std::size_t second_payload_visible_bytes = second_payload_visible_bits / 8U;
+                            result.fields.push_back(make_field(
+                                "ts_second_packet_payload_expected_bytes",
+                                std::to_string(second_payload_expected_bytes),
+                                second_payload_visible ? 0.68 : 0.50));
+                            result.fields.push_back(make_field(
+                                "ts_second_packet_payload_visible_bytes",
+                                std::to_string(second_payload_visible_bytes),
+                                second_payload_visible_bytes > 0U ? 0.68 : 0.46));
+                            result.fields.push_back(make_field(
+                                "ts_second_packet_payload_entry_status",
+                                second_payload_visible_bytes >= second_payload_expected_bytes &&
+                                        second_payload_expected_bytes > 0U
+                                    ? "complete_payload_visible"
+                                    : (second_payload_visible_bytes > 0U ? "payload_fragment_visible" : "payload_empty"),
+                                second_payload_visible_bytes >= second_payload_expected_bytes &&
+                                        second_payload_expected_bytes > 0U
+                                    ? 0.68
+                                    : (second_payload_visible_bytes > 0U ? 0.58 : 0.42)));
+                            result.fields.push_back(make_field(
+                                "ts_second_packet_route_key",
+                                "PID_" + std::to_string(second_pid) + "_CC_" + std::to_string(second_continuity_counter),
+                                0.68));
+
+                            const bool same_pid = second_pid == pid;
+                            const bool cc_sequential =
+                                ((continuity_counter + 1U) & 0x0FU) == second_continuity_counter;
+                            result.fields.push_back(make_field(
+                                "ts_continuity_span_state",
+                                same_pid ? (cc_sequential ? "same_pid_sequential" : "same_pid_discontinuous")
+                                         : "pid_transition_visible",
+                                same_pid && cc_sequential ? 0.72 : 0.62));
+                            result.fields.push_back(make_field(
+                                "ts_aggregate_route_key",
+                                same_pid
+                                    ? ("PID_" + std::to_string(pid) + "_CC_" + std::to_string(continuity_counter) +
+                                       "_SPAN_2")
+                                    : ("PID_" + std::to_string(pid) + "_CC_" + std::to_string(continuity_counter) +
+                                       "_TO_PID_" + std::to_string(second_pid) + "_CC_" +
+                                       std::to_string(second_continuity_counter)),
+                                0.68));
+                        }
+                    }
+                } else {
+                    result.fields.push_back(make_field("ts_continuity_span_state", "single_packet_visible", 0.60));
                 }
             }
         }
