@@ -2047,7 +2047,10 @@ int main() {
                 !has_frame_field(frame_parse, "beacon_country_code_hex") ||
                 !has_frame_field(frame_parse, "beacon_protocol_code_hex") ||
                 !has_frame_field(frame_parse, "beacon_serial_fragment_hex") ||
+                !has_frame_field(frame_parse, "beacon_country_protocol_key") ||
                 !has_frame_field(frame_parse, "beacon_registry_key") ||
+                !has_frame_field(frame_parse, "beacon_payload_entry_status") ||
+                !has_frame_field(frame_parse, "beacon_registry_status") ||
                 !has_frame_field(frame_parse, "beacon_identity_status") ||
                 frame_field_value(frame_parse, "l4_contract_ready") != "yes") {
                 std::cerr << "Smoke test failed: COSPAS-SARSAT parser did not expose deep-decode burst words.\n";
@@ -2446,6 +2449,8 @@ int main() {
                 frame_field_value(frame_parse, "packet_apid") != "291" ||
                 frame_field_value(frame_parse, "packet_sequence_count") != "500" ||
                 frame_field_value(frame_parse, "packet_sequence_key") != "SC42_VC2_APID291_SEQ500" ||
+                frame_field_value(frame_parse, "packet_body_entry_status") != "packet_body_fragment_entry" ||
+                frame_field_value(frame_parse, "packet_body_route_key") != "SC42_VC2_APID291_SEQ500" ||
                 !has_frame_field(frame_parse, "packet_length_field") ||
                 !has_frame_field(frame_parse, "packet_service_hint") ||
                 !has_frame_field(frame_parse, "packet_data_field_visible_octets") ||
@@ -2507,7 +2512,9 @@ int main() {
                 frame_field_value(frame_parse, "aos_vc_frame_count_cycle") != "9" ||
                 frame_field_value(frame_parse, "aos_signaling_field_hex") != "0xD9" ||
                 frame_field_value(frame_parse, "aos_route_key") != "SC427_VC7_AOSVCFC_1193046" ||
+                frame_field_value(frame_parse, "aos_channel_key") != "SC427_VC7" ||
                 frame_field_value(frame_parse, "aos_data_word0_hex") != "0x1234" ||
+                frame_field_value(frame_parse, "aos_data_entry_status") != "aos_data_words_visible" ||
                 !has_frame_field(frame_parse, "data_field_preview_hex") ||
                 frame_field_value(frame_parse, "deep_decode_stage") != "aos_transfer_frame_header_parsed") {
                 std::cerr << "Smoke test failed: CCSDS parser did not expose AOS transfer-frame fields.\n";
@@ -3042,6 +3049,8 @@ int main() {
             report.frame_parse.fields.push_back({"packet_apid", "2047", 0.82});
             report.frame_parse.fields.push_back({"packet_sequence_count", "42", 0.80});
             report.frame_parse.fields.push_back({"packet_sequence_key", "SC77_VC1_APID2047_SEQ42", 0.78});
+            report.frame_parse.fields.push_back({"packet_body_entry_status", "packet_body_complete_entry", 0.74});
+            report.frame_parse.fields.push_back({"packet_body_route_key", "SC77_VC1_APID2047_SEQ42", 0.72});
             report.frame_parse.fields.push_back({"packet_service_hint", "telemetry_secondary_header_packet", 0.76});
             report.frame_parse.fields.push_back({"packet_data_field_visible_octets", "32", 0.74});
             report.frame_parse.fields.push_back({"packet_secondary_header_visible_octets", "2", 0.72});
@@ -3055,6 +3064,7 @@ int main() {
             report.frame_parse.fields.push_back({"ocf_control_type", "3", 0.66});
             report.frame_parse.fields.push_back({"ocf_vcid_candidate", "5", 0.66});
             report.frame_parse.fields.push_back({"ocf_report_payload_hex", "0xABCDEF", 0.64});
+            report.frame_parse.fields.push_back({"ocf_route_key", "OCF_T3_VC5", 0.62});
             report.frame_parse.fields.push_back({"deep_decode_stage", "ccsds_space_packet_body_parsed", 0.84});
             report.frame_parse.fields.push_back({"deep_decode_scope", "space_packet_payload_zone", 0.80});
             report.frame_parse.fields.push_back({"deep_decode_contract", "ccsds_packet_body_ready", 0.78});
@@ -3068,6 +3078,8 @@ int main() {
                 final_decode.route_key != "SC77_VC1_APID2047" ||
                 final_field_value(final_decode, "packet_apid") != "2047" ||
                 final_field_value(final_decode, "packet_sequence_key") != "SC77_VC1_APID2047_SEQ42" ||
+                final_field_value(final_decode, "packet_body_entry_status") != "packet_body_complete_entry" ||
+                final_field_value(final_decode, "packet_body_route_key") != "SC77_VC1_APID2047_SEQ42" ||
                 final_field_value(final_decode, "packet_service_hint") != "telemetry_secondary_header_packet" ||
                 final_field_value(final_decode, "space_packet_secondary_header_preview_hex") != "0x1122" ||
                 final_field_value(final_decode, "packet_header_preview_hex") != "0xAA55" ||
@@ -3075,6 +3087,7 @@ int main() {
                 final_field_value(final_decode, "ocf_trailer_preview_hex") != "0xBEEF" ||
                 final_field_value(final_decode, "ocf_word_hex") != "0xC5ABCDEF" ||
                 final_field_value(final_decode, "ocf_report_payload_hex") != "0xABCDEF" ||
+                final_field_value(final_decode, "ocf_route_key") != "OCF_T3_VC5" ||
                 final_field_value(final_decode, "final_terminal_reason") != "ccsds_space_packet_route_and_body_ready" ||
                 final_field_value(final_decode, "final_standard_family") != "public_standard") {
                 std::cerr << "Smoke test failed: final decoder did not materialize CCSDS deep result.\n";
@@ -3099,7 +3112,9 @@ int main() {
             report.frame_parse.fields.push_back({"aos_replay_state", "replay_transfer_frame", 0.74});
             report.frame_parse.fields.push_back({"aos_signaling_field_hex", "0xD9", 0.74});
             report.frame_parse.fields.push_back({"aos_route_key", "SC427_VC7_AOSVCFC_1193046", 0.72});
+            report.frame_parse.fields.push_back({"aos_channel_key", "SC427_VC7", 0.70});
             report.frame_parse.fields.push_back({"aos_data_word0_hex", "0x1234", 0.72});
+            report.frame_parse.fields.push_back({"aos_data_entry_status", "aos_data_words_visible", 0.68});
             report.frame_parse.fields.push_back({"data_field_preview_hex", "0x12345678", 0.72});
             report.frame_parse.fields.push_back({"packet_zone_status", "aos_data_field_visible", 0.70});
             report.frame_parse.fields.push_back({"deep_decode_stage", "aos_transfer_frame_header_parsed", 0.82});
@@ -3115,6 +3130,8 @@ int main() {
                 final_field_value(final_decode, "aos_signaling_field_hex") != "0xD9" ||
                 final_field_value(final_decode, "aos_data_word0_hex") != "0x1234" ||
                 final_field_value(final_decode, "aos_route_key") != "SC427_VC7_AOSVCFC_1193046" ||
+                final_field_value(final_decode, "aos_channel_key") != "SC427_VC7" ||
+                final_field_value(final_decode, "aos_data_entry_status") != "aos_data_words_visible" ||
                 final_field_value(final_decode, "data_field_preview_hex") != "0x12345678" ||
                 final_field_value(final_decode, "final_terminal_reason") != "deeper_decode_or_plugin_execution_pending") {
                 std::cerr << "Smoke test failed: final decoder did not materialize CCSDS AOS handoff result.\n";
@@ -3746,7 +3763,10 @@ int main() {
             report.frame_parse.fields.push_back({"beacon_protocol_code_candidate", "5", 0.66});
             report.frame_parse.fields.push_back({"beacon_protocol_code_hex", "0x5", 0.66});
             report.frame_parse.fields.push_back({"beacon_serial_fragment_hex", "0x1122", 0.66});
+            report.frame_parse.fields.push_back({"beacon_country_protocol_key", "MID291_PROTO5", 0.66});
             report.frame_parse.fields.push_back({"beacon_registry_key", "COSPAS_FMT1_MID291_PROTO5_SER4386", 0.68});
+            report.frame_parse.fields.push_back({"beacon_payload_entry_status", "long_message_fragment_entry", 0.64});
+            report.frame_parse.fields.push_back({"beacon_registry_status", "registry_key_ready", 0.62});
             report.frame_parse.fields.push_back({"beacon_identity_status", "long_identity_fragment_visible", 0.68});
             report.frame_parse.fields.push_back({"burst_word1_hex", "0xC3E1", 0.74});
             report.frame_parse.fields.push_back({"burst_tail_fragment_hex", "0x33CC", 0.72});
@@ -3771,7 +3791,10 @@ int main() {
                 final_field_value(final_decode, "beacon_country_code_hex") != "0x123" ||
                 final_field_value(final_decode, "beacon_protocol_code_hex") != "0x5" ||
                 final_field_value(final_decode, "beacon_serial_fragment_hex") != "0x1122" ||
+                final_field_value(final_decode, "beacon_country_protocol_key") != "MID291_PROTO5" ||
                 final_field_value(final_decode, "beacon_registry_key") != "COSPAS_FMT1_MID291_PROTO5_SER4386" ||
+                final_field_value(final_decode, "beacon_payload_entry_status") != "long_message_fragment_entry" ||
+                final_field_value(final_decode, "beacon_registry_status") != "registry_key_ready" ||
                 final_field_value(final_decode, "beacon_identity_status") != "long_identity_fragment_visible" ||
                 final_field_value(final_decode, "burst_tail_fragment_hex") != "0x33CC" ||
                 final_field_value(final_decode, "burst_fragment_hex") != "0xA5C3E19F11223344" ||

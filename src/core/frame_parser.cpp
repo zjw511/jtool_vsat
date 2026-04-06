@@ -2052,6 +2052,10 @@ FrameParseResult parse_ccsds(const TargetReport& report, const FrameSyncMatch& m
                     std::to_string(virtual_count),
                 0.72));
             result.fields.push_back(make_field(
+                "aos_channel_key",
+                "SC" + std::to_string(spacecraft_id) + "_VC" + std::to_string(vcid),
+                0.70));
+            result.fields.push_back(make_field(
                 "payload_framing_hint",
                 vcid == 0x3FU ? "aos_idle_data_field" : "aos_multiplexed_data_field",
                 0.72));
@@ -2075,6 +2079,12 @@ FrameParseResult parse_ccsds(const TargetReport& report, const FrameSyncMatch& m
             result.payload_bit_length = available_bits(bits, data_field_start);
             result.fields.push_back(make_field("data_field_bits_visible", std::to_string(result.payload_bit_length), 0.80));
             result.fields.push_back(make_field("data_field_octets_visible", std::to_string(result.payload_bit_length / 8U), 0.78));
+            result.fields.push_back(make_field(
+                "aos_data_entry_status",
+                result.payload_bit_length >= 32U ? "aos_data_words_visible"
+                                                 : (result.payload_bit_length > 0U ? "aos_fragment_visible"
+                                                                                  : "aos_data_empty"),
+                result.payload_bit_length >= 32U ? 0.74 : 0.58));
             result.fields.push_back(make_field(
                 "data_field_preview_hex",
                 bits_to_hex_string(bits, data_field_start, std::min<std::size_t>(64U, result.payload_bit_length)),
@@ -2139,6 +2149,11 @@ FrameParseResult parse_ccsds(const TargetReport& report, const FrameSyncMatch& m
         result.fields.push_back(make_field("ocf_flag", std::to_string(ocf_flag), 0.86));
         result.fields.push_back(make_field("master_channel_frame_count", std::to_string(master_count), 0.85));
         result.fields.push_back(make_field("virtual_channel_frame_count", std::to_string(virtual_count), 0.85));
+        result.fields.push_back(make_field(
+            "transfer_frame_key",
+            "SC" + std::to_string(spacecraft_id) + "_VC" + std::to_string(vcid) + "_MC" +
+                std::to_string(master_count) + "_VCFC" + std::to_string(virtual_count),
+            0.74));
         result.fields.push_back(make_field("secondary_header_flag", std::to_string(secondary_header_flag), 0.82));
         result.fields.push_back(make_field("sync_flag", std::to_string(sync_flag), 0.82));
         result.fields.push_back(make_field("packet_order_flag", std::to_string(packet_order_flag), 0.82));
@@ -2280,6 +2295,16 @@ FrameParseResult parse_ccsds(const TargetReport& report, const FrameSyncMatch& m
                     packet_bytes_visible >= packet_total_octets ? "complete_packet_visible" : "truncated_in_handoff",
                     packet_bytes_visible >= packet_total_octets ? 0.78 : 0.66));
                 result.fields.push_back(make_field(
+                    "packet_body_entry_status",
+                    packet_bytes_visible >= packet_total_octets ? "packet_body_complete_entry"
+                                                                : "packet_body_fragment_entry",
+                    packet_bytes_visible >= packet_total_octets ? 0.74 : 0.62));
+                result.fields.push_back(make_field(
+                    "packet_body_route_key",
+                    "SC" + std::to_string(spacecraft_id) + "_VC" + std::to_string(vcid) +
+                        "_APID" + std::to_string(apid) + "_SEQ" + std::to_string(sequence_count),
+                    0.72));
+                result.fields.push_back(make_field(
                     "packet_header_preview_hex",
                     bits_to_hex_string(bits, packet_header_offset, 48),
                     0.76));
@@ -2349,6 +2374,10 @@ FrameParseResult parse_ccsds(const TargetReport& report, const FrameSyncMatch& m
                 result.fields.push_back(make_field("ocf_control_type", std::to_string((ocf_word >> 30U) & 0x3U), 0.64));
                 result.fields.push_back(make_field("ocf_vcid_candidate", std::to_string((ocf_word >> 24U) & 0x3FU), 0.64));
                 result.fields.push_back(make_field("ocf_report_payload_hex", format_hex(ocf_word & 0x00FFFFFFU, 6), 0.62));
+                result.fields.push_back(make_field(
+                    "ocf_route_key",
+                    "OCF_T" + std::to_string((ocf_word >> 30U) & 0x3U) + "_VC" + std::to_string((ocf_word >> 24U) & 0x3FU),
+                    0.62));
             }
         }
         if (latest_field_value(result.fields, "deep_decode_stage").empty()) {
@@ -2446,6 +2475,10 @@ FrameParseResult parse_cospas(const TargetReport& report, const FrameSyncMatch& 
             result.fields.push_back(make_field("beacon_serial_fragment", std::to_string(beacon_serial_fragment), 0.68));
             result.fields.push_back(make_field("beacon_serial_fragment_hex", format_hex(beacon_serial_fragment, 4), 0.66));
             result.fields.push_back(make_field(
+                "beacon_country_protocol_key",
+                "MID" + std::to_string(beacon_country_code) + "_PROTO" + std::to_string(beacon_protocol_code),
+                0.66));
+            result.fields.push_back(make_field(
                 "beacon_registry_key",
                 cospas_beacon_registry_key(
                     beacon_format_flag,
@@ -2453,6 +2486,14 @@ FrameParseResult parse_cospas(const TargetReport& report, const FrameSyncMatch& 
                     beacon_protocol_code,
                     beacon_serial_fragment),
                 0.68));
+            result.fields.push_back(make_field(
+                "beacon_payload_entry_status",
+                beacon_format_flag == 0U ? "short_message_fragment_entry" : "long_message_fragment_entry",
+                0.64));
+            result.fields.push_back(make_field(
+                "beacon_registry_status",
+                result.payload_bit_length >= 60U ? "registry_key_ready" : "registry_key_partial",
+                result.payload_bit_length >= 60U ? 0.64 : 0.52));
             result.fields.push_back(make_field(
                 "beacon_identity_status",
                 beacon_format_flag == 0U ? "short_identity_fragment_visible" : "long_identity_fragment_visible",

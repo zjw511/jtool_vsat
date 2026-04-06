@@ -170,6 +170,10 @@ std::string route_key_for_path(const TargetReport& report) {
         if (!route.empty()) {
             return route;
         }
+        const std::string packet_body_route = merged_field_value(report, "packet_body_route_key");
+        if (!packet_body_route.empty()) {
+            return packet_body_route;
+        }
         const std::string spacecraft = merged_field_value(report, "spacecraft_id");
         const std::string vcid = merged_field_value(report, "virtual_channel_id");
         const std::string aos_vcfc = merged_field_value(report, "aos_virtual_channel_frame_count");
@@ -553,11 +557,14 @@ void append_path_specific_fields(FinalDecodeResult& result, const TargetReport& 
         append_selected_field(result, report.frame_parse.fields, report, "aos_signaling_field_hex", 0.72);
         append_selected_field(result, report.frame_parse.fields, report, "aos_idle_channel_flag", 0.70);
         append_selected_field(result, report.frame_parse.fields, report, "aos_route_key", 0.72);
+        append_selected_field(result, report.frame_parse.fields, report, "aos_channel_key", 0.70);
         append_selected_field(result, report.frame_parse.fields, report, "aos_data_word0_hex", 0.70);
         append_selected_field(result, report.frame_parse.fields, report, "aos_data_word1_hex", 0.68);
+        append_selected_field(result, report.frame_parse.fields, report, "aos_data_entry_status", 0.68);
         append_selected_field(result, report.frame_parse.fields, report, "data_field_bits_visible", 0.70);
         append_selected_field(result, report.frame_parse.fields, report, "data_field_octets_visible", 0.70);
         append_selected_field(result, report.frame_parse.fields, report, "data_field_preview_hex", 0.72);
+        append_selected_field(result, report.frame_parse.fields, report, "transfer_frame_key", 0.72);
         append_selected_field(result, report.frame_parse.fields, report, "first_header_pointer_state", 0.78);
         append_selected_field(result, report.frame_parse.fields, report, "payload_framing_hint", 0.76);
         append_selected_field(result, report.frame_parse.fields, report, "packet_zone_status", 0.78);
@@ -575,6 +582,8 @@ void append_path_specific_fields(FinalDecodeResult& result, const TargetReport& 
         append_selected_field(result, report.frame_parse.fields, report, "packet_declared_data_octets", 0.74);
         append_selected_field(result, report.frame_parse.fields, report, "packet_total_octets_estimate", 0.74);
         append_selected_field(result, report.frame_parse.fields, report, "packet_truncation_status", 0.76);
+        append_selected_field(result, report.frame_parse.fields, report, "packet_body_entry_status", 0.72);
+        append_selected_field(result, report.frame_parse.fields, report, "packet_body_route_key", 0.72);
         append_selected_field(result, report.frame_parse.fields, report, "packet_service_hint", 0.72);
         append_selected_field(result, report.frame_parse.fields, report, "packet_data_field_visible_octets", 0.70);
         append_selected_field(result, report.frame_parse.fields, report, "packet_secondary_header_visible_octets", 0.68);
@@ -588,6 +597,7 @@ void append_path_specific_fields(FinalDecodeResult& result, const TargetReport& 
         append_selected_field(result, report.frame_parse.fields, report, "ocf_control_type", 0.66);
         append_selected_field(result, report.frame_parse.fields, report, "ocf_vcid_candidate", 0.66);
         append_selected_field(result, report.frame_parse.fields, report, "ocf_report_payload_hex", 0.64);
+        append_selected_field(result, report.frame_parse.fields, report, "ocf_route_key", 0.62);
         break;
     case DecodePathType::DVBS2BasebandFrame:
         append_selected_field(result, report.frame_parse.fields, report, "bbheader_crc_valid", 0.84);
@@ -709,7 +719,10 @@ void append_path_specific_fields(FinalDecodeResult& result, const TargetReport& 
         append_selected_field(result, report.frame_parse.fields, report, "beacon_protocol_code_hex", 0.66);
         append_selected_field(result, report.frame_parse.fields, report, "beacon_serial_fragment", 0.68);
         append_selected_field(result, report.frame_parse.fields, report, "beacon_serial_fragment_hex", 0.66);
+        append_selected_field(result, report.frame_parse.fields, report, "beacon_country_protocol_key", 0.66);
         append_selected_field(result, report.frame_parse.fields, report, "beacon_registry_key", 0.68);
+        append_selected_field(result, report.frame_parse.fields, report, "beacon_payload_entry_status", 0.64);
+        append_selected_field(result, report.frame_parse.fields, report, "beacon_registry_status", 0.62);
         append_selected_field(result, report.frame_parse.fields, report, "beacon_identity_status", 0.66);
         append_selected_field(result, report.frame_parse.fields, report, "burst_tail_fragment_hex", 0.74);
         append_selected_field(result, report.frame_parse.fields, report, "burst_fragment_hex", 0.74);
