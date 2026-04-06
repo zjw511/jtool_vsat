@@ -659,9 +659,13 @@ void append_path_specific_fields(FinalDecodeResult& result, const TargetReport& 
         append_selected_field(result, report.frame_parse.fields, report, "mpeg_section_visible_bytes", 0.72);
         append_selected_field(result, report.frame_parse.fields, report, "mpeg_section_completion_ratio", 0.74);
         append_selected_field(result, report.frame_parse.fields, report, "mpeg_section_visibility_status", 0.70);
+        append_selected_field(result, report.frame_parse.fields, report, "mpeg_section_entry_status", 0.68);
         append_selected_field(result, report.frame_parse.fields, report, "mpeg_section_header_hex", 0.70);
         append_selected_field(result, report.frame_parse.fields, report, "mpeg_section_crc32_hex", 0.66);
+        append_selected_field(result, report.frame_parse.fields, report, "mpeg_section_crc_expected_hex", 0.64);
         append_selected_field(result, report.frame_parse.fields, report, "mpeg_section_crc_visible", 0.64);
+        append_selected_field(result, report.frame_parse.fields, report, "mpeg_section_crc_status", 0.64);
+        append_selected_field(result, report.frame_parse.fields, report, "mpeg_section_crc_valid", 0.66);
         append_selected_field(result, report.frame_parse.fields, report, "pat_transport_stream_id", 0.76);
         append_selected_field(result, report.frame_parse.fields, report, "pat_version_number", 0.72);
         append_selected_field(result, report.frame_parse.fields, report, "pat_program_count_estimate", 0.68);

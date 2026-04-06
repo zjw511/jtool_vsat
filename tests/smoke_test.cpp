@@ -299,6 +299,32 @@ void append_byte_bits(std::vector<int>& target, unsigned value) {
     append_bits(target, bits_from_u32(value & 0xFFU, 8));
 }
 
+unsigned mpeg_crc32_mpeg2_test(const std::vector<unsigned>& bytes) {
+    unsigned crc = 0xFFFFFFFFU;
+    for (unsigned byte : bytes) {
+        crc ^= (byte & 0xFFU) << 24U;
+        for (int bit = 0; bit < 8; ++bit) {
+            crc = (crc & 0x80000000U) != 0U ? ((crc << 1U) ^ 0x04C11DB7U) : (crc << 1U);
+        }
+    }
+    return crc;
+}
+
+void append_byte_sequence(std::vector<int>& target, const std::vector<unsigned>& bytes) {
+    for (unsigned value : bytes) {
+        append_byte_bits(target, value);
+    }
+}
+
+void append_mpeg_section_with_crc(std::vector<int>& target, const std::vector<unsigned>& section_without_crc) {
+    append_byte_sequence(target, section_without_crc);
+    const unsigned crc = mpeg_crc32_mpeg2_test(section_without_crc);
+    append_byte_bits(target, (crc >> 24U) & 0xFFU);
+    append_byte_bits(target, (crc >> 16U) & 0xFFU);
+    append_byte_bits(target, (crc >> 8U) & 0xFFU);
+    append_byte_bits(target, crc & 0xFFU);
+}
+
 void append_mpeg_pcr_bits(
     std::vector<int>& target,
     unsigned long long pcr_base,
@@ -2245,27 +2271,11 @@ int main() {
             append_byte_bits(bits, 0x00);
             append_byte_bits(bits, 0x10);
             append_byte_bits(bits, 0x00);
-            append_byte_bits(bits, 0x02);
-            append_byte_bits(bits, 0xB0);
-            append_byte_bits(bits, 0x12);
-            append_byte_bits(bits, 0x00);
-            append_byte_bits(bits, 0x01);
-            append_byte_bits(bits, 0xC1);
-            append_byte_bits(bits, 0x00);
-            append_byte_bits(bits, 0x00);
-            append_byte_bits(bits, 0xE1);
-            append_byte_bits(bits, 0x01);
-            append_byte_bits(bits, 0xF0);
-            append_byte_bits(bits, 0x00);
-            append_byte_bits(bits, 0x1B);
-            append_byte_bits(bits, 0xE1);
-            append_byte_bits(bits, 0x01);
-            append_byte_bits(bits, 0xF0);
-            append_byte_bits(bits, 0x00);
-            append_byte_bits(bits, 0x00);
-            append_byte_bits(bits, 0x00);
-            append_byte_bits(bits, 0x00);
-            append_byte_bits(bits, 0x00);
+            append_mpeg_section_with_crc(
+                bits,
+                std::vector<unsigned>{
+                    0x02, 0xB0, 0x12, 0x00, 0x01, 0xC1, 0x00, 0x00,
+                    0xE1, 0x01, 0xF0, 0x00, 0x1B, 0xE1, 0x01, 0xF0, 0x00});
             for (int fill = 0; fill < 162; ++fill) {
                 append_byte_bits(bits, 0xFF);
             }
@@ -2291,6 +2301,9 @@ int main() {
                 frame_field_value(frame_parse, "pmt_stream_type_0_name") != "H264_AVC_Video" ||
                 !has_frame_field(frame_parse, "mpeg_section_key") ||
                 !has_frame_field(frame_parse, "mpeg_section_crc_visible") ||
+                frame_field_value(frame_parse, "mpeg_section_entry_status") != "complete_section_entry" ||
+                frame_field_value(frame_parse, "mpeg_section_crc_valid") != "yes" ||
+                frame_field_value(frame_parse, "mpeg_section_crc_status") != "crc_valid" ||
                 frame_field_value(frame_parse, "pmt_elementary_pid_0") != "257" ||
                 frame_field_value(frame_parse, "deep_decode_stage") != "mpeg_pmt_section_parsed") {
                 std::cerr << "Smoke test failed: DVB parser did not expose PMT program-map fields.\n";
@@ -3347,9 +3360,13 @@ int main() {
             report.frame_parse.fields.push_back({"mpeg_section_total_bytes", "21", 0.76});
             report.frame_parse.fields.push_back({"mpeg_section_visible_bytes", "21", 0.76});
             report.frame_parse.fields.push_back({"mpeg_section_visibility_status", "complete_section_visible", 0.74});
+            report.frame_parse.fields.push_back({"mpeg_section_entry_status", "complete_section_entry", 0.72});
             report.frame_parse.fields.push_back({"mpeg_section_header_hex", "0x00B0120001C100", 0.74});
-            report.frame_parse.fields.push_back({"mpeg_section_crc32_hex", "0x00000000", 0.70});
+            report.frame_parse.fields.push_back({"mpeg_section_crc32_hex", "0xE8F95E7D", 0.70});
+            report.frame_parse.fields.push_back({"mpeg_section_crc_expected_hex", "0xE8F95E7D", 0.68});
             report.frame_parse.fields.push_back({"mpeg_section_crc_visible", "yes", 0.68});
+            report.frame_parse.fields.push_back({"mpeg_section_crc_status", "crc_valid", 0.68});
+            report.frame_parse.fields.push_back({"mpeg_section_crc_valid", "yes", 0.70});
             report.frame_parse.fields.push_back({"ts_first_packet_pid", "256", 0.82});
             report.frame_parse.fields.push_back({"payload_preview_hex", "0x47000010", 0.76});
             report.frame_parse.fields.push_back({"deep_decode_stage", "dvb_ts_psi_section_parsed", 0.84});
@@ -3366,7 +3383,11 @@ int main() {
                 final_field_value(final_decode, "mpeg_table_name") != "PAT_actual" ||
                 final_field_value(final_decode, "mpeg_table_id") != "0x00" ||
                 final_field_value(final_decode, "mpeg_section_key") != "PAT_actual_EXT_1_SEC_0" ||
+                final_field_value(final_decode, "mpeg_section_entry_status") != "complete_section_entry" ||
                 final_field_value(final_decode, "mpeg_section_crc_visible") != "yes" ||
+                final_field_value(final_decode, "mpeg_section_crc_status") != "crc_valid" ||
+                final_field_value(final_decode, "mpeg_section_crc_valid") != "yes" ||
+                final_field_value(final_decode, "mpeg_section_crc_expected_hex") != "0xE8F95E7D" ||
                 final_field_value(final_decode, "mpeg_section_visibility_status") != "complete_section_visible" ||
                 final_field_value(final_decode, "final_terminal_reason") != "dvb_bbheader_and_payload_entry_ready" ||
                 final_field_value(final_decode, "final_standard_family") != "public_standard") {

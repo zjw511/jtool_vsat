@@ -63,6 +63,37 @@ std::string bits_to_hex_string(
     return stream.str();
 }
 
+std::vector<unsigned char> bits_to_bytes(
+    const std::vector<int>& bits,
+    std::size_t offset,
+    std::size_t width) {
+    std::vector<unsigned char> bytes;
+    const std::size_t clamped_width = std::min(width, bits.size() > offset ? bits.size() - offset : 0U);
+    const std::size_t byte_count = clamped_width / 8U;
+    bytes.reserve(byte_count);
+    for (std::size_t byte_index = 0; byte_index < byte_count; ++byte_index) {
+        unsigned char value = 0U;
+        for (std::size_t bit_index = 0; bit_index < 8U; ++bit_index) {
+            value = static_cast<unsigned char>(
+                (value << 1U) |
+                static_cast<unsigned char>(bits[offset + byte_index * 8U + bit_index] ? 1U : 0U));
+        }
+        bytes.push_back(value);
+    }
+    return bytes;
+}
+
+unsigned mpeg_crc32_mpeg2(const std::vector<unsigned char>& bytes) {
+    unsigned crc = 0xFFFFFFFFU;
+    for (unsigned char byte : bytes) {
+        crc ^= static_cast<unsigned>(byte) << 24U;
+        for (int bit = 0; bit < 8; ++bit) {
+            crc = (crc & 0x80000000U) != 0U ? ((crc << 1U) ^ 0x04C11DB7U) : (crc << 1U);
+        }
+    }
+    return crc;
+}
+
 std::string yes_no(bool value) {
     return value ? "yes" : "no";
 }
@@ -4175,6 +4206,12 @@ FrameParseResult parse_dvb_bbheader(const TargetReport& report, const FrameSyncM
                                             : "section_fragment_visible",
                                         mpeg_section_visible_bytes >= mpeg_section_total_bytes ? 0.72 : 0.62));
                                     result.fields.push_back(make_field(
+                                        "mpeg_section_entry_status",
+                                        mpeg_section_visible_bytes >= mpeg_section_total_bytes
+                                            ? "complete_section_entry"
+                                            : "section_fragment_entry",
+                                        mpeg_section_visible_bytes >= mpeg_section_total_bytes ? 0.70 : 0.60));
+                                    result.fields.push_back(make_field(
                                         "mpeg_section_header_hex",
                                         bits_to_hex_string(report.protocol.handoff.hard_bits, psi_section_offset, 64),
                                         0.70));
@@ -4211,15 +4248,48 @@ FrameParseResult parse_dvb_bbheader(const TargetReport& report, const FrameSyncM
                                     if (mpeg_section_visible_bytes >= mpeg_section_total_bytes &&
                                         mpeg_section_total_bytes >= 4U &&
                                         psi_section_offset + mpeg_section_total_bytes * 8U <= report.protocol.handoff.hard_bits.size()) {
+                                        const auto section_bytes = bits_to_bytes(
+                                            report.protocol.handoff.hard_bits,
+                                            psi_section_offset,
+                                            mpeg_section_total_bytes * 8U);
                                         const std::size_t crc_offset =
                                             psi_section_offset + (mpeg_section_total_bytes - 4U) * 8U;
+                                        unsigned received_crc = 0U;
+                                        unsigned expected_crc = 0U;
+                                        if (section_bytes.size() == mpeg_section_total_bytes) {
+                                            received_crc =
+                                                (static_cast<unsigned>(section_bytes[mpeg_section_total_bytes - 4U]) << 24U) |
+                                                (static_cast<unsigned>(section_bytes[mpeg_section_total_bytes - 3U]) << 16U) |
+                                                (static_cast<unsigned>(section_bytes[mpeg_section_total_bytes - 2U]) << 8U) |
+                                                static_cast<unsigned>(section_bytes[mpeg_section_total_bytes - 1U]);
+                                            std::vector<unsigned char> section_without_crc(
+                                                section_bytes.begin(),
+                                                section_bytes.end() - 4);
+                                            expected_crc = mpeg_crc32_mpeg2(section_without_crc);
+                                            result.fields.push_back(make_field(
+                                                "mpeg_section_crc_expected_hex",
+                                                format_hex(expected_crc, 8),
+                                                0.64));
+                                            result.fields.push_back(make_field(
+                                                "mpeg_section_crc_status",
+                                                expected_crc == received_crc ? "crc_valid" : "crc_mismatch",
+                                                expected_crc == received_crc ? 0.70 : 0.54));
+                                            result.fields.push_back(make_field(
+                                                "mpeg_section_crc_valid",
+                                                yes_no(expected_crc == received_crc),
+                                                expected_crc == received_crc ? 0.72 : 0.56));
+                                        }
                                         result.fields.push_back(make_field(
                                             "mpeg_section_crc32_hex",
-                                            bits_to_hex_string(report.protocol.handoff.hard_bits, crc_offset, 32U),
+                                            section_bytes.size() == mpeg_section_total_bytes
+                                                ? format_hex(received_crc, 8)
+                                                : bits_to_hex_string(report.protocol.handoff.hard_bits, crc_offset, 32U),
                                             0.66));
                                         result.fields.push_back(make_field("mpeg_section_crc_visible", "yes", 0.64));
                                     } else {
                                         result.fields.push_back(make_field("mpeg_section_crc_visible", "no", 0.52));
+                                        result.fields.push_back(make_field("mpeg_section_crc_status", "crc_not_visible", 0.48));
+                                        result.fields.push_back(make_field("mpeg_section_crc_valid", "no", 0.46));
                                     }
                                     dvb_deep_stage = "mpeg_ts_psi_section_parsed";
                                     dvb_deep_scope = "mpeg_ts_psi_si";
