@@ -3844,8 +3844,16 @@ FrameParseResult parse_dvb_bbheader(const TargetReport& report, const FrameSyncM
                 result.fields.push_back(make_field("ts_first_packet_transport_error", tei != 0U ? "yes" : "no", 0.76));
                 result.fields.push_back(make_field("ts_first_packet_priority", priority != 0U ? "yes" : "no", 0.76));
                 result.fields.push_back(make_field("ts_first_packet_scrambling_control", std::to_string(scrambling), 0.78));
+                result.fields.push_back(make_field(
+                    "ts_first_packet_scrambling_state",
+                    scrambling == 0U ? "not_scrambled" : "scrambled_or_controlled",
+                    scrambling == 0U ? 0.74 : 0.60));
                 result.fields.push_back(make_field("ts_first_packet_adaptation_control", std::to_string(adaptation_control), 0.78));
                 result.fields.push_back(make_field("ts_first_packet_continuity_counter", std::to_string(continuity_counter), 0.78));
+                result.fields.push_back(make_field(
+                    "ts_packet_route_key",
+                    "PID_" + std::to_string(pid) + "_CC_" + std::to_string(continuity_counter),
+                    0.72));
                 result.fields.push_back(make_field("ts_first_packet_header_hex", bits_to_hex_string(report.protocol.handoff.hard_bits, ts_header_offset, 32), 0.78));
                 dvb_deep_stage = "mpeg_ts_packet_header_parsed";
                 dvb_deep_scope = "mpeg_ts_packet";
@@ -3952,6 +3960,49 @@ FrameParseResult parse_dvb_bbheader(const TargetReport& report, const FrameSyncM
                                         "mpeg_section_header_hex",
                                         bits_to_hex_string(report.protocol.handoff.hard_bits, psi_section_offset, 64),
                                         0.70));
+                                    if (section_syntax_indicator != 0U) {
+                                        unsigned table_id_extension = 0;
+                                        unsigned version_number = 0;
+                                        unsigned current_next_indicator = 0;
+                                        unsigned section_number = 0;
+                                        unsigned last_section_number = 0;
+                                        if (read_bits(report.protocol.handoff.hard_bits, psi_section_offset + 24U, 16U, table_id_extension) &&
+                                            read_bits(report.protocol.handoff.hard_bits, psi_section_offset + 42U, 5U, version_number) &&
+                                            read_bits(report.protocol.handoff.hard_bits, psi_section_offset + 47U, 1U, current_next_indicator) &&
+                                            read_bits(report.protocol.handoff.hard_bits, psi_section_offset + 48U, 8U, section_number) &&
+                                            read_bits(report.protocol.handoff.hard_bits, psi_section_offset + 56U, 8U, last_section_number)) {
+                                            result.fields.push_back(make_field("mpeg_table_extension", std::to_string(table_id_extension), 0.72));
+                                            result.fields.push_back(make_field("mpeg_version_number", std::to_string(version_number), 0.70));
+                                            result.fields.push_back(make_field("mpeg_current_next_indicator", yes_no(current_next_indicator != 0U), 0.68));
+                                            result.fields.push_back(make_field("mpeg_section_number", std::to_string(section_number), 0.68));
+                                            result.fields.push_back(make_field("mpeg_last_section_number", std::to_string(last_section_number), 0.68));
+                                            result.fields.push_back(make_field(
+                                                "mpeg_section_multipart_state",
+                                                section_number == last_section_number
+                                                    ? "single_section_table"
+                                                    : (section_number < last_section_number ? "multi_section_table"
+                                                                                            : "section_number_out_of_range"),
+                                                section_number <= last_section_number ? 0.66 : 0.44));
+                                            result.fields.push_back(make_field(
+                                                "mpeg_section_key",
+                                                mpeg_table_name(table_id) + "_EXT_" + std::to_string(table_id_extension) +
+                                                    "_SEC_" + std::to_string(section_number),
+                                                0.70));
+                                        }
+                                    }
+                                    if (mpeg_section_visible_bytes >= mpeg_section_total_bytes &&
+                                        mpeg_section_total_bytes >= 4U &&
+                                        psi_section_offset + mpeg_section_total_bytes * 8U <= report.protocol.handoff.hard_bits.size()) {
+                                        const std::size_t crc_offset =
+                                            psi_section_offset + (mpeg_section_total_bytes - 4U) * 8U;
+                                        result.fields.push_back(make_field(
+                                            "mpeg_section_crc32_hex",
+                                            bits_to_hex_string(report.protocol.handoff.hard_bits, crc_offset, 32U),
+                                            0.66));
+                                        result.fields.push_back(make_field("mpeg_section_crc_visible", "yes", 0.64));
+                                    } else {
+                                        result.fields.push_back(make_field("mpeg_section_crc_visible", "no", 0.52));
+                                    }
                                     dvb_deep_stage = "mpeg_ts_psi_section_parsed";
                                     dvb_deep_scope = "mpeg_ts_psi_si";
                                     dvb_deep_contract = "mpeg_ts_service_router_ready";
@@ -4317,6 +4368,31 @@ FrameParseResult parse_dvb_bbheader(const TargetReport& report, const FrameSyncM
                         ? std::min(1.0, static_cast<double>(gse_payload_visible_bytes) / static_cast<double>(gse_length))
                         : 0.0;
                 result.fields.push_back(make_field("gse_fragment_coverage_ratio", format_decimal(gse_fragment_coverage, 4), 0.62));
+                result.fields.push_back(make_field(
+                    "gse_payload_entry_status",
+                    gse_start_flag && gse_end_flag
+                        ? "complete_payload_entry"
+                        : (gse_start_flag ? "start_fragment_entry"
+                                          : (gse_end_flag ? "end_fragment_entry" : "middle_fragment_entry")),
+                    0.66));
+                result.fields.push_back(make_field(
+                    "gse_reassembly_state",
+                    gse_fragment_coverage >= 1.0
+                        ? "payload_visible_complete"
+                        : (gse_start_flag && !gse_end_flag ? "await_tail_fragments"
+                                                           : (gse_end_flag ? "tail_fragment_visible"
+                                                                           : "fragment_chain_incomplete")),
+                    0.64));
+                const std::string gse_route_protocol = latest_field_value(result.fields, "gse_protocol_type_name").empty()
+                                                           ? latest_field_value(result.fields, "gse_protocol_type_hex")
+                                                           : latest_field_value(result.fields, "gse_protocol_type_name");
+                const std::string gse_label_key = latest_field_value(result.fields, "gse_label_preview_hex");
+                result.fields.push_back(make_field(
+                    "gse_route_key",
+                    "GSE_" + (gse_route_protocol.empty() ? std::string("Unknown") : gse_route_protocol) + "_" +
+                        latest_field_value(result.fields, "gse_packet_state") +
+                        (gse_label_key.empty() ? std::string() : "_" + gse_label_key),
+                    0.64));
                 dvb_deep_stage = "gse_header_fragment_parsed";
                 dvb_deep_scope = "bbframe_gse_payload";
                 dvb_deep_contract = "gse_packet_router_ready";
