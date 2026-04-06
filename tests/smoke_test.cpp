@@ -2653,7 +2653,11 @@ int main() {
                 frame_field_value(frame_parse, "packet_apid") != "291" ||
                 frame_field_value(frame_parse, "packet_sequence_count") != "500" ||
                 frame_field_value(frame_parse, "packet_segment_role") != "unsegmented_packet" ||
+                frame_field_value(frame_parse, "packet_fragment_class") != "single_packet_fragment" ||
+                frame_field_value(frame_parse, "packet_reassembly_state") != "single_packet_fragment_visible" ||
                 frame_field_value(frame_parse, "packet_sequence_key") != "SC42_VC2_APID291_SEQ500" ||
+                frame_field_value(frame_parse, "packet_segment_route_key") != "SC42_VC2_APID291_SEQ500_SEG_unsegmented_packet" ||
+                frame_field_value(frame_parse, "packet_reassembly_route_key") != "SC42_VC2_APID291_SEQ500_REASM" ||
                 frame_field_value(frame_parse, "packet_body_declared_octets") != "257" ||
                 frame_field_value(frame_parse, "packet_body_visible_octets") != "24" ||
                 frame_field_value(frame_parse, "packet_body_remaining_octets") != "233" ||
@@ -3377,6 +3381,58 @@ int main() {
                 final_field_value(final_decode, "final_terminal_reason") != "ccsds_space_packet_payload_ready" ||
                 final_field_value(final_decode, "final_standard_family") != "public_standard") {
                 std::cerr << "Smoke test failed: final decoder did not materialize CCSDS deep result.\n";
+                return 1;
+            }
+        }
+
+        {
+            vsat::TargetReport report;
+            report.classification.type = vsat::ModulationType::BPSK;
+            report.classification.confidence = 0.81;
+            report.demodulation.quality_score = 0.77;
+            report.protocol.family = vsat::ProtocolFamily::CCSDS;
+            report.frame_parse.success = true;
+            report.frame_parse.path = vsat::DecodePathType::CCSDSTransferFrame;
+            report.frame_parse.fields.push_back({"spacecraft_id", "77", 0.82});
+            report.frame_parse.fields.push_back({"virtual_channel_id", "1", 0.80});
+            report.frame_parse.fields.push_back({"space_packet_route_key", "SC77_VC1_APID2047", 0.86});
+            report.frame_parse.fields.push_back({"transfer_frame_profile", "TM_SpaceDataLink", 0.84});
+            report.frame_parse.fields.push_back({"packet_apid", "2047", 0.82});
+            report.frame_parse.fields.push_back({"packet_segment_role", "first_packet_segment", 0.76});
+            report.frame_parse.fields.push_back({"packet_fragment_class", "first_segment", 0.74});
+            report.frame_parse.fields.push_back({"packet_reassembly_state", "first_segment_buffer_ready", 0.74});
+            report.frame_parse.fields.push_back({"packet_sequence_count", "42", 0.80});
+            report.frame_parse.fields.push_back({"packet_sequence_key", "SC77_VC1_APID2047_SEQ42", 0.78});
+            report.frame_parse.fields.push_back({"packet_segment_route_key", "SC77_VC1_APID2047_SEQ42_SEG_first_packet_segment", 0.74});
+            report.frame_parse.fields.push_back({"packet_reassembly_route_key", "SC77_VC1_APID2047_SEQ42_REASM", 0.74});
+            report.frame_parse.fields.push_back({"packet_body_declared_octets", "128", 0.74});
+            report.frame_parse.fields.push_back({"packet_body_visible_octets", "64", 0.74});
+            report.frame_parse.fields.push_back({"packet_body_remaining_octets", "64", 0.72});
+            report.frame_parse.fields.push_back({"packet_body_entry_status", "packet_body_fragment_entry", 0.74});
+            report.frame_parse.fields.push_back({"packet_payload_entry_status", "packet_payload_fragment_visible", 0.72});
+            report.frame_parse.fields.push_back({"packet_reassembly_hint", "expect_more_segments", 0.72});
+            report.frame_parse.fields.push_back({"packet_body_route_key", "SC77_VC1_APID2047_SEQ42", 0.72});
+            report.frame_parse.fields.push_back({"packet_payload_route_key", "SC77_VC1_APID2047_SEQ42_BODY", 0.70});
+            report.frame_parse.fields.push_back({"transfer_frame_key", "SC77_VC1_MC0_VCFC0", 0.70});
+            report.frame_parse.fields.push_back({"packet_service_hint", "telemetry_secondary_header_packet", 0.76});
+            report.frame_parse.fields.push_back({"deep_decode_stage", "ccsds_space_packet_body_parsed", 0.84});
+            report.frame_parse.fields.push_back({"deep_decode_scope", "space_packet_payload_zone", 0.80});
+            report.frame_parse.fields.push_back({"deep_decode_contract", "ccsds_packet_body_ready", 0.78});
+            report.frame_parse.fields.push_back({"l4_contract_ready", "yes", 0.84});
+            report.sorted = sorter.classify(report);
+
+            const auto final_decode = final_decoder.decode(report);
+            if (!final_decode.success ||
+                !final_decode.terminal ||
+                final_decode.result_type != "CCSDS_SpacePacket" ||
+                final_decode.route_key != "SC77_VC1_APID2047_SEQ42_REASM" ||
+                final_field_value(final_decode, "packet_segment_role") != "first_packet_segment" ||
+                final_field_value(final_decode, "packet_fragment_class") != "first_segment" ||
+                final_field_value(final_decode, "packet_reassembly_state") != "first_segment_buffer_ready" ||
+                final_field_value(final_decode, "packet_segment_route_key") != "SC77_VC1_APID2047_SEQ42_SEG_first_packet_segment" ||
+                final_field_value(final_decode, "packet_reassembly_route_key") != "SC77_VC1_APID2047_SEQ42_REASM" ||
+                final_field_value(final_decode, "final_terminal_reason") != "ccsds_space_packet_segment_start_ready") {
+                std::cerr << "Smoke test failed: final decoder did not materialize CCSDS segmented packet result.\n";
                 return 1;
             }
         }

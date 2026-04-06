@@ -166,6 +166,12 @@ std::string route_key_for_path(const TargetReport& report) {
         return default_route_key(report);
     }
     case DecodePathType::CCSDSTransferFrame: {
+        const std::string packet_segment_role = merged_field_value(report, "packet_segment_role");
+        const std::string packet_reassembly_route_key = merged_field_value(report, "packet_reassembly_route_key");
+        if (!packet_reassembly_route_key.empty() && !packet_segment_role.empty() &&
+            packet_segment_role != "unsegmented_packet") {
+            return packet_reassembly_route_key;
+        }
         const std::string route = merged_field_value(report, "space_packet_route_key");
         if (!route.empty()) {
             return route;
@@ -461,6 +467,15 @@ std::string terminal_reason_for_path(const TargetReport& report, bool terminal_r
             contains_token_ci(merged_field_value(report, "transfer_frame_profile"), "aos")) {
             return "ccsds_aos_header_handoff_ready";
         }
+        if (contains_token_ci(merged_field_value(report, "packet_reassembly_state"), "first_segment")) {
+            return "ccsds_space_packet_segment_start_ready";
+        }
+        if (contains_token_ci(merged_field_value(report, "packet_reassembly_state"), "continuation_segment")) {
+            return "ccsds_space_packet_segment_continue_ready";
+        }
+        if (contains_token_ci(merged_field_value(report, "packet_reassembly_state"), "last_segment")) {
+            return "ccsds_space_packet_segment_tail_ready";
+        }
         if (contains_token_ci(merged_field_value(report, "packet_reassembly_hint"), "complete") ||
             contains_token_ci(merged_field_value(report, "packet_payload_entry_status"), "complete")) {
             return "ccsds_space_packet_payload_ready";
@@ -635,8 +650,12 @@ void append_path_specific_fields(FinalDecodeResult& result, const TargetReport& 
         append_selected_field(result, report.frame_parse.fields, report, "packet_apid_type", 0.78);
         append_selected_field(result, report.frame_parse.fields, report, "packet_sequence_state", 0.76);
         append_selected_field(result, report.frame_parse.fields, report, "packet_segment_role", 0.74);
+        append_selected_field(result, report.frame_parse.fields, report, "packet_fragment_class", 0.72);
+        append_selected_field(result, report.frame_parse.fields, report, "packet_reassembly_state", 0.72);
         append_selected_field(result, report.frame_parse.fields, report, "packet_sequence_count", 0.78);
         append_selected_field(result, report.frame_parse.fields, report, "packet_sequence_key", 0.74);
+        append_selected_field(result, report.frame_parse.fields, report, "packet_segment_route_key", 0.72);
+        append_selected_field(result, report.frame_parse.fields, report, "packet_reassembly_route_key", 0.72);
         append_selected_field(result, report.frame_parse.fields, report, "packet_length_field", 0.76);
         append_selected_field(result, report.frame_parse.fields, report, "packet_declared_data_octets", 0.74);
         append_selected_field(result, report.frame_parse.fields, report, "packet_total_octets_estimate", 0.74);

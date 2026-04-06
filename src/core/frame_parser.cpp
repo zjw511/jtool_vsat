@@ -2455,6 +2455,17 @@ FrameParseResult parse_ccsds(const TargetReport& report, const FrameSyncMatch& m
                         "_APID" + std::to_string(apid) + "_SEQ" + std::to_string(sequence_count),
                     0.72));
                 result.fields.push_back(make_field(
+                    "packet_segment_route_key",
+                    "SC" + std::to_string(spacecraft_id) + "_VC" + std::to_string(vcid) +
+                        "_APID" + std::to_string(apid) + "_SEQ" + std::to_string(sequence_count) +
+                        "_SEG_" + ccsds_sequence_role_name(sequence_flags),
+                    0.70));
+                result.fields.push_back(make_field(
+                    "packet_reassembly_route_key",
+                    "SC" + std::to_string(spacecraft_id) + "_VC" + std::to_string(vcid) +
+                        "_APID" + std::to_string(apid) + "_SEQ" + std::to_string(sequence_count) + "_REASM",
+                    0.70));
+                result.fields.push_back(make_field(
                     "packet_secondary_header_state",
                     secondary_header != 0U ? "secondary_header_expected" : "secondary_header_absent",
                     0.74));
@@ -2473,6 +2484,24 @@ FrameParseResult parse_ccsds(const TargetReport& report, const FrameSyncMatch& m
                                             : (packet_body_visible_octets > 0U ? "packet_payload_fragment_visible"
                                                                                : "packet_payload_empty"),
                     packet_complete_visible ? 0.72 : (packet_body_visible_octets > 0U ? 0.62 : 0.42)));
+                result.fields.push_back(make_field(
+                    "packet_fragment_class",
+                    packet_complete_visible
+                        ? "complete_packet"
+                        : (sequence_flags == 0U ? "continuation_segment"
+                                                : (sequence_flags == 1U ? "first_segment"
+                                                                        : (sequence_flags == 2U ? "last_segment"
+                                                                                                : "single_packet_fragment"))),
+                    0.70));
+                result.fields.push_back(make_field(
+                    "packet_reassembly_state",
+                    packet_complete_visible
+                        ? "packet_complete_visible"
+                        : (sequence_flags == 0U ? "continuation_segment_buffer_ready"
+                                                : (sequence_flags == 1U ? "first_segment_buffer_ready"
+                                                                        : (sequence_flags == 2U ? "last_segment_buffer_ready"
+                                                                                                : "single_packet_fragment_visible"))),
+                    packet_complete_visible ? 0.72 : 0.66));
                 result.fields.push_back(make_field(
                     "packet_body_route_key",
                     "SC" + std::to_string(spacecraft_id) + "_VC" + std::to_string(vcid) +
