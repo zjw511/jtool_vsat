@@ -35,6 +35,26 @@ ProtocolField make_field(const std::string& name, const std::string& value, doub
     return field;
 }
 
+void attach_decoder_plugin_fields(
+    ProtocolParseResult& result,
+    const std::string& plugin_family,
+    const std::string& plugin_key,
+    const std::string& plugin_stage,
+    const std::string& plugin_contract,
+    const std::string& plugin_priority,
+    double confidence) {
+    result.parsed_fields.push_back(
+        make_field("decoder_plugin_family", plugin_family, confidence));
+    result.parsed_fields.push_back(
+        make_field("decoder_plugin_key", plugin_key, confidence));
+    result.parsed_fields.push_back(
+        make_field("decoder_plugin_stage", plugin_stage, std::max(0.40, confidence - 0.04)));
+    result.parsed_fields.push_back(
+        make_field("decoder_plugin_contract", plugin_contract, std::max(0.38, confidence - 0.06)));
+    result.parsed_fields.push_back(
+        make_field("decoder_plugin_priority", plugin_priority, std::max(0.36, confidence - 0.08)));
+}
+
 bool contains_text(const std::string& text, const std::string& token) {
     return text.find(token) != std::string::npos;
 }
@@ -902,6 +922,14 @@ ProtocolParseResult parse_broadband_candidate(
         make_field("framing_hint", handoff.bit_count >= 512 ? "packetized_payload_candidate" : "short_fragment", 0.55));
     result.parsed_fields.push_back(
         make_field("adaptive_modcod_hint", report.demodulation.reliable ? "stable_link" : "acm_or_faded_link", 0.50));
+    attach_decoder_plugin_fields(
+        result,
+        "broadband_vsat",
+        "broadband_vsat.packet_fec_entry",
+        handoff.bit_count >= 512 ? "packet_fec_plugin_ready" : "fragment_handoff_only",
+        "plugin.vsat.packet_entry.v1",
+        handoff.bit_count >= 1024 ? "high" : "medium",
+        0.62);
     return result;
 }
 
@@ -1048,6 +1076,12 @@ ProtocolParseResult parse_navigation_candidate(
     result.parsed_fields.push_back(
         make_field("navigation_message_hint", "ephemeris_and_time_decode_after_tracking_lock", 0.68));
     result.parsed_fields.push_back(
+        make_field("tracking_goal_state", "carrier_code_bit_lock_closure", 0.70));
+    result.parsed_fields.push_back(
+        make_field("measurement_products_hint", "pseudorange_doppler_and_nav_bits", 0.68));
+    result.parsed_fields.push_back(
+        make_field("navigation_solution_goal", "coarse_observables_then_ephemeris", 0.66));
+    result.parsed_fields.push_back(
         make_field("acquisition_priority", acquisition_priority, 0.72));
     return result;
 }
@@ -1070,6 +1104,14 @@ ProtocolParseResult parse_analog_transponder_candidate(
         make_field("demod_path_hint", "audio_subcarrier_or_tone_monitoring", 0.70));
     result.parsed_fields.push_back(
         make_field("digital_frame_expectation", "low", 0.74));
+    attach_decoder_plugin_fields(
+        result,
+        "analog_transponder",
+        "analog.monitor.audio_video_subcarrier",
+        "carrier_locked_monitor_stage",
+        "plugin.monitor.v1",
+        report.parameters.bandwidth_hz <= 20.0e3 ? "high" : "medium",
+        0.68);
     return result;
 }
 
@@ -1148,6 +1190,22 @@ ProtocolParseResult parse_ofdm_broadband_candidate(
         make_field("plateau_ratio", format_double(report.modulation_features.plateau_ratio, 3), 0.72));
     result.parsed_fields.push_back(
         make_field("next_stage", "cyclic_prefix_and_grid_sync", 0.74));
+    result.parsed_fields.push_back(
+        make_field("ofdm_signaling_hint", "pilot_lattice_and_control_grid_extract", 0.72));
+    result.parsed_fields.push_back(
+        make_field("ofdm_superframe_hint",
+                   provider_hint.find("Inmarsat") != std::string::npos
+                       ? "geo_hts_superframe_candidate"
+                       : "leo_multibeam_superframe_candidate",
+                   0.68));
+    attach_decoder_plugin_fields(
+        result,
+        "ofdm_broadband",
+        "ofdm." + provider_hint + "." + spectrum_zone + ".signaling",
+        "grid_locked_signaling_extract",
+        "plugin.ofdm.frame_entry.v1",
+        report.parameters.bandwidth_hz >= 120.0e6 ? "high" : "medium",
+        0.66);
     return result;
 }
 
@@ -1182,6 +1240,16 @@ ProtocolParseResult parse_generic_candidate(
         make_field("handoff_ready", handoff.valid ? "yes" : "no", handoff.valid ? 0.90 : 0.10));
     result.parsed_fields.push_back(
         make_field("next_stage", handoff.valid ? "frame_sync_and_FEC" : "improve_demod_handoff", 0.70));
+    if (handoff.valid) {
+        attach_decoder_plugin_fields(
+            result,
+            mobile_lband_hint ? "mobile_lband_satcom" : "generic_satcom",
+            mobile_lband_hint ? "mobile_lband.custom_payload" : "generic_satcom.custom_payload",
+            "protocol_identified_plugin_entry",
+            "plugin.custom_payload.v1",
+            handoff.bit_count >= 256 ? "medium" : "low",
+            0.56);
+    }
     return result;
 }
 

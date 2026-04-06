@@ -1055,6 +1055,22 @@ FrameSyncMatch synchronize_ofdm(
         0.12 * handoff_quality +
         0.08 * provider_match_confidence);
     const std::size_t payload_window_end = match.payload_bit_offset + match.payload_bit_length;
+    const char* pilot_lock_state =
+        search.correlation >= 0.84 ? "pilot_lock_ready"
+                                   : (search.correlation >= 0.68 ? "pilot_lock_candidate"
+                                                                 : "pilot_lock_search");
+    const char* signaling_extract_state =
+        frame_entry_readiness >= 0.82 ? "control_signaling_extract_ready"
+                                      : (frame_entry_readiness >= 0.58 ? "control_signaling_candidate"
+                                                                       : "control_signaling_pending");
+    const char* superframe_candidate_state =
+        match.payload_coverage >= 0.60 ? "superframe_fragment_ready"
+                                       : (match.payload_coverage >= 0.20 ? "superframe_fragment_partial"
+                                                                         : "grid_only");
+    const char* payload_entry_state =
+        match.payload_bit_length >= 512U ? "payload_entry_ready"
+                                         : (match.payload_bit_length >= 128U ? "payload_entry_partial"
+                                                                             : "payload_entry_thin");
     match.confidence = clamp01(
         0.31 * plan.confidence +
         0.37 * search.correlation +
@@ -1070,6 +1086,10 @@ FrameSyncMatch synchronize_ofdm(
            << ", beam_profile=" << beam_profile
            << ", grid_density_hint=" << grid_density_hint
            << ", pilot_pattern_hint=" << pilot_pattern_hint
+           << ", pilot_lock_state=" << pilot_lock_state
+           << ", signaling_extract_state=" << signaling_extract_state
+           << ", superframe_candidate_state=" << superframe_candidate_state
+           << ", payload_entry_state=" << payload_entry_state
            << ", frame_entry_readiness=" << frame_entry_readiness
            << "(" << readiness_bucket(frame_entry_readiness) << ")"
            << ", provider_match_confidence=" << provider_match_confidence
@@ -1356,11 +1376,49 @@ FrameSyncMatch synchronize_navigation(
         capture_result_state_label(entry_readiness, capture_quality);
     const char* tracking_handoff_state =
         tracking_handoff_state_label(entry_readiness, capture_quality);
+    const double carrier_doppler_estimate_hz = std::round(
+        std::max(-doppler_search_window_hz,
+                 std::min(doppler_search_window_hz, report.constellation_features.frequency_offset_hz)) /
+            25.0) *
+        25.0;
+    const double code_phase_residual_chips =
+        std::fmod(std::abs(report.constellation_features.frequency_offset_hz) / 50.0,
+                  std::max(0.25, code_phase_step_chips));
+    const char* carrier_lock_state =
+        capture_quality >= 0.74 ? "carrier_lock_ready"
+                                : (capture_quality >= 0.52 ? "carrier_lock_candidate"
+                                                           : "carrier_lock_search");
+    const char* code_lock_state =
+        entry_readiness >= 0.82 ? "code_lock_ready"
+                                : (entry_readiness >= 0.58 ? "code_lock_candidate"
+                                                           : "code_lock_search");
+    const char* nav_bit_edge_state =
+        std::string(tracking_handoff_state) == "tracking_handoff_ready"
+            ? "bit_edge_ready"
+            : (std::string(capture_result_state) == "coarse_capture_ready"
+                   ? "bit_edge_candidate"
+                   : "bit_edge_search");
+    const char* pseudorange_state =
+        std::string(tracking_handoff_state) == "tracking_handoff_ready"
+            ? "pseudorange_ready"
+            : (entry_readiness >= 0.60 ? "pseudorange_candidate" : "pseudorange_pending");
+    const char* nav_data_state =
+        std::string(tracking_handoff_state) == "tracking_handoff_ready"
+            ? "nav_data_demod_candidate"
+            : (capture_quality >= 0.56 ? "nav_bit_sync_candidate" : "nav_data_pending");
+    const double tracking_loop_bandwidth_hz =
+        system_hint == "GLONASS"
+            ? (capture_quality >= 0.70 ? 15.0 : (capture_quality >= 0.50 ? 10.0 : 6.0))
+            : (capture_quality >= 0.74 ? 18.0 : (capture_quality >= 0.52 ? 12.0 : 7.0));
     const double capture_window_ms =
         static_cast<double>(coherent_integration_ms) * static_cast<double>(noncoherent_accumulations);
     const std::size_t candidate_seed = static_cast<std::size_t>(
         std::llround(std::abs(report.constellation_features.frequency_offset_hz) / 50.0)) +
         search_start + search_bits + static_cast<std::size_t>(coherent_integration_ms);
+    const double code_phase_estimate_chips = code_phase_step_chips *
+        static_cast<double>(estimated_code_phase_bins > 0
+                                ? (candidate_seed % estimated_code_phase_bins)
+                                : 0U);
     const std::size_t coarse_prn_index =
         prn_candidate_count > 0 ? (candidate_seed % prn_candidate_count) + 1U : 1U;
     const std::size_t secondary_prn_index =
@@ -1427,6 +1485,15 @@ FrameSyncMatch synchronize_navigation(
            << ", prn_candidate_count=" << prn_candidate_count
            << ", coarse_prn_candidate=" << coarse_prn_candidate
            << ", secondary_prn_candidate=" << secondary_prn_candidate
+           << ", carrier_doppler_estimate_hz=" << carrier_doppler_estimate_hz
+           << ", code_phase_estimate_chips=" << code_phase_estimate_chips
+           << ", code_phase_residual_chips=" << code_phase_residual_chips
+           << ", carrier_lock_state=" << carrier_lock_state
+           << ", code_lock_state=" << code_lock_state
+           << ", nav_bit_edge_state=" << nav_bit_edge_state
+           << ", pseudorange_state=" << pseudorange_state
+           << ", nav_data_state=" << nav_data_state
+           << ", tracking_loop_bandwidth_hz=" << tracking_loop_bandwidth_hz
            << ", capture_result_state=" << capture_result_state
            << ", tracking_handoff_state=" << tracking_handoff_state
            << ", window_readiness=" << window_readiness

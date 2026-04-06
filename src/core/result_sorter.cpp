@@ -32,6 +32,22 @@ std::string merged_field_value(const TargetReport& report, const std::string& na
     return field_value(report.protocol.summary_fields, name);
 }
 
+std::string decoder_plugin_key(const TargetReport& report) {
+    return merged_field_value(report, "decoder_plugin_key");
+}
+
+std::string decoder_plugin_stage(const TargetReport& report) {
+    return merged_field_value(report, "decoder_plugin_stage");
+}
+
+std::string decoder_plugin_family(const TargetReport& report) {
+    return merged_field_value(report, "decoder_plugin_family");
+}
+
+bool decoder_plugin_ready(const TargetReport& report) {
+    return !decoder_plugin_key(report).empty();
+}
+
 std::string tokenized(std::string value) {
     std::string out;
     out.reserve(value.size());
@@ -706,6 +722,22 @@ std::string decode_rationale(const TargetReport& report, DecodePathType path) {
     return "";
 }
 
+std::string plugin_rationale(const TargetReport& report) {
+    const std::string family = decoder_plugin_family(report);
+    const std::string key = decoder_plugin_key(report);
+    const std::string stage = decoder_plugin_stage(report);
+    if (key.empty()) {
+        return "";
+    }
+    std::ostringstream stream;
+    stream << "Plugin handoff: family="
+           << (family.empty() ? "Unknown" : family)
+           << ", key=" << key
+           << ", stage=" << (stage.empty() ? "Unknown" : stage)
+           << ".";
+    return stream.str();
+}
+
 std::string primary_label(const TargetReport& report) {
     const std::string decode_label = decode_specific_label(report);
     if (!decode_label.empty()) {
@@ -752,6 +784,7 @@ SortedSignalResult ResultSorter::classify(const TargetReport& report) const {
         is_public_standard_family(report.protocol.family) ||
         is_public_standard_path(report.frame_parse.path) ||
         is_public_standard_path(selected_decode_path);
+    const bool plugin_ready = decoder_plugin_ready(report);
 
     const double signal_confidence = best_signal_confidence(report);
     const double sync_confidence = best_frame_sync_confidence(report);
@@ -777,26 +810,34 @@ SortedSignalResult ResultSorter::classify(const TargetReport& report) const {
         result.success = true;
         result.bucket = SortBucketType::ParsedFrame;
         result.priority = result.public_standard ? 5 : 4;
-        result.parse_stage = "FrameParsed";
+        result.parse_stage = (!result.public_standard && plugin_ready) ? "PluginReady" : "FrameParsed";
         confidence += result.public_standard ? 0.22 : 0.16;
         result.note =
             result.public_standard
                 ? "Target reached structured frame parsing on a public-standard path."
-                : "Target reached structured parsing on a heuristic or proprietary path.";
+                : (plugin_ready
+                       ? "Target reached structured proprietary parsing and is ready for decoder plugin execution."
+                       : "Target reached structured parsing on a heuristic or proprietary path.");
     } else if (report.frame_sync.ready_for_decode) {
         result.success = true;
         result.bucket = SortBucketType::FrameSynchronized;
         result.priority = result.public_standard ? 4 : 3;
-        result.parse_stage = "FrameSynchronized";
+        result.parse_stage = (!result.public_standard && plugin_ready) ? "PluginPrimed" : "FrameSynchronized";
         confidence += result.public_standard ? 0.14 : 0.10;
-        result.note = "Target reached frame synchronization and is ready for deeper parser stages.";
+        result.note =
+            (!result.public_standard && plugin_ready)
+                ? "Target reached frame synchronization on a proprietary path and is primed for plugin-aware parser stages."
+                : "Target reached frame synchronization and is ready for deeper parser stages.";
     } else if (report.protocol.success) {
         result.success = true;
         result.bucket = SortBucketType::ProtocolMatched;
         result.priority = 2;
-        result.parse_stage = "ProtocolMatched";
+        result.parse_stage = (!result.public_standard && plugin_ready) ? "PluginEntry" : "ProtocolMatched";
         confidence += 0.06;
-        result.note = "Target was sorted to a protocol family and decode path, but not yet frame-synchronized.";
+        result.note =
+            (!result.public_standard && plugin_ready)
+                ? "Target reached protocol-level proprietary plugin entry, but not yet frame-synchronized."
+                : "Target was sorted to a protocol family and decode path, but not yet frame-synchronized.";
     } else if (!report.protocol.signal_matches.empty()) {
         result.success = true;
         result.bucket = SortBucketType::CatalogMatched;
@@ -813,6 +854,10 @@ SortedSignalResult ResultSorter::classify(const TargetReport& report) const {
     const std::string enriched_decode_rationale = decode_rationale(report, selected_decode_path);
     if (!enriched_decode_rationale.empty()) {
         result.note += " " + enriched_decode_rationale;
+    }
+    const std::string enriched_plugin_rationale = plugin_rationale(report);
+    if (!enriched_plugin_rationale.empty()) {
+        result.note += " " + enriched_plugin_rationale;
     }
     result.confidence = clamp01(confidence);
     result.note += " " + make_group_note(result) + ".";

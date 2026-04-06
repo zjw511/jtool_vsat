@@ -279,6 +279,10 @@ void append_bits(std::vector<int>& target, const std::vector<int>& extra) {
     target.insert(target.end(), extra.begin(), extra.end());
 }
 
+void append_byte_bits(std::vector<int>& target, unsigned value) {
+    append_bits(target, bits_from_u32(value & 0xFFU, 8));
+}
+
 std::vector<int> bits_from_signed(int value, int width) {
     std::vector<int> bits;
     bits.reserve(static_cast<std::size_t>(width));
@@ -641,7 +645,14 @@ int main() {
                         !has_frame_field(frame_parse, "estimated_code_phase_bins") ||
                         !has_frame_field(frame_parse, "capture_result_state") ||
                         !has_frame_field(frame_parse, "tracking_handoff_state") ||
-                        !has_frame_field(frame_parse, "coarse_capture_ready")) {
+                        !has_frame_field(frame_parse, "coarse_capture_ready") ||
+                        !has_frame_field(frame_parse, "tracking_ready") ||
+                        !has_frame_field(frame_parse, "carrier_doppler_estimate_hz") ||
+                        !has_frame_field(frame_parse, "code_phase_estimate_chips") ||
+                        !has_frame_field(frame_parse, "carrier_lock_state") ||
+                        !has_frame_field(frame_parse, "code_lock_state") ||
+                        !has_frame_field(frame_parse, "nav_message_readiness") ||
+                        !has_frame_field(frame_parse, "measurement_products_ready")) {
                         std::cerr << "Smoke test failed: NavigationSpreadAcquisition parser did not expose expected acquisition fields.\n";
                         return false;
                     }
@@ -668,7 +679,8 @@ int main() {
                 if (decode_path == vsat::DecodePathType::AnalogNarrowbandMonitor) {
                     if (!has_frame_field(frame_parse, "monitor_state") ||
                         !has_frame_field(frame_parse, "tone_search_profile") ||
-                        !has_frame_field(frame_parse, "analog_mode_hint")) {
+                        !has_frame_field(frame_parse, "analog_mode_hint") ||
+                        !has_frame_field(frame_parse, "decoder_plugin_key")) {
                         std::cerr << "Smoke test failed: AnalogNarrowbandMonitor parser did not expose expected monitor fields.\n";
                         return false;
                     }
@@ -677,7 +689,12 @@ int main() {
                     if (!has_frame_field(frame_parse, "grid_entry_hint") ||
                         !has_frame_field(frame_parse, "matched_pattern") ||
                         !has_frame_field(frame_parse, "provider_hint") ||
-                        !has_frame_field(frame_parse, "frame_entry_readiness")) {
+                        !has_frame_field(frame_parse, "frame_entry_readiness") ||
+                        !has_frame_field(frame_parse, "pilot_lock_state") ||
+                        !has_frame_field(frame_parse, "signaling_extract_state") ||
+                        !has_frame_field(frame_parse, "superframe_candidate_state") ||
+                        !has_frame_field(frame_parse, "payload_entry_state") ||
+                        !has_frame_field(frame_parse, "decoder_plugin_key")) {
                         std::cerr << "Smoke test failed: OFDMBroadbandGrid parser did not expose expected grid/frame-entry fields.\n";
                         return false;
                     }
@@ -872,7 +889,10 @@ int main() {
                 !has_protocol_field(parsed, "code_phase_step_chips") ||
                 !has_protocol_field(parsed, "estimated_code_phase_bins") ||
                 !has_protocol_field(parsed, "capture_window_ms") ||
-                !has_protocol_field(parsed, "capture_target_state")) {
+                !has_protocol_field(parsed, "capture_target_state") ||
+                !has_protocol_field(parsed, "tracking_goal_state") ||
+                !has_protocol_field(parsed, "measurement_products_hint") ||
+                !has_protocol_field(parsed, "navigation_solution_goal")) {
                 std::cerr << "Smoke test failed: navigation parser did not expose detailed constellation/search/acquisition hints.\n";
                 return 1;
             }
@@ -938,7 +958,9 @@ int main() {
                 return 1;
             }
             if (!has_protocol_field(parsed, "demod_path_hint") ||
-                !has_protocol_field(parsed, "digital_frame_expectation")) {
+                !has_protocol_field(parsed, "digital_frame_expectation") ||
+                !has_protocol_field(parsed, "decoder_plugin_key") ||
+                !has_protocol_field(parsed, "decoder_plugin_stage")) {
                 std::cerr << "Smoke test failed: analog parser did not expose monitor-path framing expectations.\n";
                 return 1;
             }
@@ -1003,7 +1025,11 @@ int main() {
                 !has_protocol_field(parsed, "ofdm_provider_overlap") ||
                 !has_protocol_field(parsed, "ofdm_subcarrier_density_hint") ||
                 !has_protocol_field(parsed, "ofdm_beam_profile_hint") ||
-                !has_protocol_field(parsed, "next_stage")) {
+                !has_protocol_field(parsed, "next_stage") ||
+                !has_protocol_field(parsed, "ofdm_signaling_hint") ||
+                !has_protocol_field(parsed, "ofdm_superframe_hint") ||
+                !has_protocol_field(parsed, "decoder_plugin_key") ||
+                !has_protocol_field(parsed, "decoder_plugin_stage")) {
                 std::cerr << "Smoke test failed: OFDM broadband parser did not expose provider/network/grid-level protocol hints.\n";
                 return 1;
             }
@@ -1266,7 +1292,15 @@ int main() {
                     4096,
                     0x47,
                     0));
-            bits.insert(bits.end(), 512, 0);
+            for (int packet_index = 0; packet_index < 2; ++packet_index) {
+                append_byte_bits(bits, 0x47);
+                append_byte_bits(bits, packet_index == 0 ? 0x40 : 0x41);
+                append_byte_bits(bits, 0x00);
+                append_byte_bits(bits, static_cast<unsigned>(0x10 + packet_index));
+                for (int fill = 0; fill < 184; ++fill) {
+                    append_byte_bits(bits, static_cast<unsigned>(packet_index == 0 ? 0xFF : 0x55));
+                }
+            }
             const auto report = make_frame_sync_target(
                 bits,
                 vsat::DecodePathType::DVBS2BasebandFrame,
@@ -1299,7 +1333,9 @@ int main() {
                 frame_parse.payload_bit_length != match.payload_bit_length ||
                 match.payload_coverage <= 0.0 ||
                 frame_field_value(frame_parse, "matype1_stream_format") != "transport_stream" ||
-                frame_field_value(frame_parse, "matype1_rolloff_hint") != "0.25") {
+                frame_field_value(frame_parse, "matype1_rolloff_hint") != "0.25" ||
+                frame_field_value(frame_parse, "ts_first_packet_sync_valid") != "yes" ||
+                frame_field_value(frame_parse, "ts_first_packet_pid") != "0") {
                 std::cerr << "Smoke test failed: DVB parser did not expose deeper BBFRAME payload/TS hints.\n";
                 return 1;
             }
@@ -1605,6 +1641,9 @@ int main() {
             report.classification.confidence = 0.76;
             report.demodulation.quality_score = 0.80;
             report.protocol.family = vsat::ProtocolFamily::OFDMBroadband;
+            report.protocol.parsed_fields.push_back({"decoder_plugin_family", "ofdm_broadband", 0.68});
+            report.protocol.parsed_fields.push_back({"decoder_plugin_key", "ofdm.Starlink.Ka.signaling", 0.68});
+            report.protocol.parsed_fields.push_back({"decoder_plugin_stage", "grid_locked_signaling_extract", 0.66});
             report.frame_parse.success = true;
             report.frame_parse.path = vsat::DecodePathType::OFDMBroadbandGrid;
             report.frame_parse.fields.push_back({"ofdm_network_hint", "Starlink", 0.82});
@@ -1616,8 +1655,32 @@ int main() {
             if (!sorted.success ||
                 sorted.primary_label.find("OFDM_") == std::string::npos ||
                 sorted.decode_path.find("OFDM_BroadbandGrid") == std::string::npos ||
-                sorted.note.find("OFDM broadband context") == std::string::npos) {
+                sorted.parse_stage != "PluginReady" ||
+                sorted.note.find("OFDM broadband context") == std::string::npos ||
+                sorted.note.find("Plugin handoff") == std::string::npos) {
                 std::cerr << "Smoke test failed: result sorter did not emit enriched OFDM label/path.\n";
+                return 1;
+            }
+        }
+
+        {
+            vsat::TargetReport report;
+            report.classification.type = vsat::ModulationType::Unknown;
+            report.classification.confidence = 0.68;
+            report.demodulation.quality_score = 0.61;
+            report.protocol.success = true;
+            report.protocol.family = vsat::ProtocolFamily::GenericSatcom;
+            report.protocol.confidence = 0.74;
+            report.protocol.parsed_fields.push_back({"decoder_plugin_family", "generic_satcom", 0.56});
+            report.protocol.parsed_fields.push_back({"decoder_plugin_key", "generic_satcom.custom_payload", 0.56});
+            report.protocol.parsed_fields.push_back({"decoder_plugin_stage", "protocol_identified_plugin_entry", 0.52});
+
+            const auto sorted = sorter.classify(report);
+            if (!sorted.success ||
+                sorted.bucket != vsat::SortBucketType::ProtocolMatched ||
+                sorted.parse_stage != "PluginEntry" ||
+                sorted.note.find("Plugin handoff") == std::string::npos) {
+                std::cerr << "Smoke test failed: result sorter did not surface protocol-level plugin entry.\n";
                 return 1;
             }
         }

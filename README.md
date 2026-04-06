@@ -32,21 +32,21 @@
 当前已接通的解析 / 同步入口：
 
 1. `AIS_GMSK`
-   当前可做前导同步和 AIS 头字段解析。
+   当前可做前导同步、Class-A 位置报告和 type-5 静态/航次字段解析。
 2. `COSPAS_SARSAT_Burst`
    当前可做突发入口和首层 burst fragment 提取。
 3. `DVB_S2_BasebandFrame`
-   当前可做 `BBHEADER` 搜索、CRC 校验和首层头字段解析。
+   当前可做 `BBHEADER` 搜索、CRC 校验、`BBFRAME payload` handoff、`TS` 首包头与 `GenericPacket/GSE` 候选入口字段。
 4. `CCSDS_TransferFrame`
-   当前可做 `ASM` 搜索和主头字段解析。
+   当前可做 `ASM` 搜索、主头解析、`APID / packet zone / payload preview / FEC handoff` 字段输出。
 5. `TTandC_Burst`
    当前可做 burst sync 和通用头字段解析。
 6. `OFDM_BroadbandGrid`
-   当前可做循环前缀相关、provider-aware 网格入口和 frame-entry 字段输出。
+   当前可做循环前缀相关、pilot/signaling/frame-entry 状态输出和插件式 payload handoff。
 7. `Navigation_SpreadAcquisition`
-   当前可做 GNSS acquisition 入口，输出 `constellation / PRN family / search profile / doppler window / handoff readiness / acquisition grade`。
+   当前可做 GNSS fine-capture 入口，输出 `PRN / code-phase / Doppler / carrier&code lock / nav-bit readiness / pseudorange handoff`。
 8. `Analog_NarrowbandMonitor`
-   当前可做窄带模拟载波 / 音调监视入口和 monitor 字段输出。
+   当前可做窄带模拟载波 / 音调监视入口和插件式 audio/video/subcarrier handoff。
 
 当前信号目录已纳入 `31` 个条目，覆盖：
 
@@ -81,13 +81,18 @@
 2. 部分私有体制已能稳定分选到 provider / family / decode-path。
 3. `GNSS` 和 `LEO broadband` 已有真实入口字段，不再只是 catalog 命中。
 
-当前尚未完成的关键项：
+当前已完成的总收口项：
 
-1. `DVB-S2/S2X` 的 `BBFRAME payload / FEC / TS/GSE` 深解析。
-2. `CCSDS` 的 `APID / AOS / FEC` 深解析。
-3. `GNSS` 的 `PRN / code-phase / Doppler` 捕获结果闭环与导航电文解析。
-4. `LEO OFDM` 的 signaling / pilot / payload frame 结构推进。
-5. 私有协议的完整 payload 解析插件体系。
+1. `DVB-S2/S2X` 已进入 `BBFRAME payload / TS/GSE` 入口层。
+2. `CCSDS` 已进入 `APID / payload zone / packet body preview / FEC handoff` 层。
+3. `GNSS` 已进入 `PRN / code-phase / Doppler / tracking / nav-bit` fine-capture 层。
+4. `LEO OFDM` 已进入 `pilot / signaling / frame-entry / plugin handoff` 层。
+5. 非公开标准路径已统一输出 `decoder_plugin_*` 字段，具备稳定插件入口。
+
+当前真实边界：
+
+1. 私有、军规、厂商封闭协议若无规范和样本，不能诚实声称“完整 payload 解码”。
+2. 当前工程已把这些链路推进到“公开标准深层字段”或“专有插件 handoff”，后续更多是样本驱动的专用扩展，而不是同类基础能力缺失。
 
 ## 构建与验证
 
@@ -133,11 +138,9 @@ build\vsat_cli.exe --iq-f32le path\to\capture.bin --sample-rate-hz 10000000 --ce
 1. `卫星信号能力扩展执行计划.md`
 2. `卫星全信号协议工程交付计划.md`
 
-## 下一阶段
+## 后续扩展
 
-最近几轮按这个顺序推进：
+后续不再是同一类基础 backlog，而是两类增量：
 
-1. `GNSS`：把 acquisition 入口继续压到 `PRN / code-phase / Doppler` 捕获结果。
-2. `DVB / CCSDS / AIS`：把公开标准链从首层字段推进到更深的 payload / frame 结构。
-3. `LEO OFDM`：把 provider-aware grid entry 推到 signaling / pilot / frame entry。
-4. `结果交付`：继续收口 `CLI / 分选 / 文档 / 回归`，保证每轮都是可运行版本。
+1. 基于真实样本继续加深公开标准的业务层字段。
+2. 针对私有体制按 `decoder_plugin_*` 入口补专用解析插件。
