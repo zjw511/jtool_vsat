@@ -699,6 +699,16 @@ int main() {
                         return false;
                     }
                 }
+                if (decode_path == vsat::DecodePathType::PluginPayloadHandoff) {
+                    if (!has_frame_field(frame_parse, "plugin_key") ||
+                        !has_frame_field(frame_parse, "plugin_family") ||
+                        !has_frame_field(frame_parse, "payload_entry_class") ||
+                        !has_frame_field(frame_parse, "payload_fragment_bits_visible") ||
+                        !has_frame_field(frame_parse, "payload_stage_state")) {
+                        std::cerr << "Smoke test failed: PluginPayloadHandoff parser did not expose expected plugin-entry fields.\n";
+                        return false;
+                    }
+                }
             }
 
             return true;
@@ -810,6 +820,44 @@ int main() {
 
         {
             const vsat::TargetReport report = make_handoff_report(
+                12140.0e6,
+                12.0e6,
+                10.0e6,
+                13.0,
+                vsat::ModulationType::QAM64,
+                0.66,
+                0.09,
+                0.22,
+                8,
+                0.52,
+                0.42,
+                0.72,
+                0.76);
+            const auto parsed = parser.parse(report);
+            if (parsed.family != vsat::ProtocolFamily::BroadbandVSAT) {
+                std::cerr << "Smoke test failed: protocol parser did not classify broadband fragment as BroadbandVSAT.\n";
+                return 1;
+            }
+            if (!has_decode_plan(parsed, vsat::DecodePathType::PluginPayloadHandoff)) {
+                std::cerr << "Smoke test failed: broadband VSAT case did not expose plugin payload handoff decode plan.\n";
+                return 1;
+            }
+            if (!has_protocol_field(parsed, "decoder_plugin_key") ||
+                !has_protocol_field(parsed, "decoder_plugin_stage")) {
+                std::cerr << "Smoke test failed: broadband VSAT parser did not expose plugin handoff fields.\n";
+                return 1;
+            }
+            if (!check_optional_sync_and_parse(
+                    report,
+                    parsed,
+                    vsat::DecodePathType::PluginPayloadHandoff,
+                    "PluginPayloadHandoff_BroadbandVSAT")) {
+                return 1;
+            }
+        }
+
+        {
+            const vsat::TargetReport report = make_handoff_report(
                 406.05e6,
                 25.0e3,
                 0.0,
@@ -826,6 +874,48 @@ int main() {
             const auto parsed = parser.parse(report);
             if (!has_decode_plan(parsed, vsat::DecodePathType::COSPASSARSATBurst)) {
                 std::cerr << "Smoke test failed: protocol parser did not expose COSPAS-SARSAT burst decode plan.\n";
+                return 1;
+            }
+        }
+
+        {
+            const vsat::TargetReport report = make_handoff_report(
+                1613.5e6,
+                5.0e6,
+                0.0,
+                9.0,
+                vsat::ModulationType::Unknown,
+                0.30,
+                0.12,
+                0.10,
+                2,
+                0.32,
+                0.28,
+                0.60,
+                0.64);
+            const auto parsed = parser.parse(report);
+            if (parsed.family != vsat::ProtocolFamily::GenericSatcom) {
+                std::cerr << "Smoke test failed: mobile L-band case did not remain on GenericSatcom family.\n";
+                return 1;
+            }
+            if (!has_signal_match_token(parsed, "Globalstar")) {
+                std::cerr << "Smoke test failed: mobile L-band case did not retain Globalstar catalog match.\n";
+                return 1;
+            }
+            if (!has_decode_plan(parsed, vsat::DecodePathType::PluginPayloadHandoff)) {
+                std::cerr << "Smoke test failed: mobile L-band case did not expose plugin payload handoff decode plan.\n";
+                return 1;
+            }
+            if (!has_protocol_field(parsed, "decoder_plugin_key") ||
+                !has_protocol_field(parsed, "service_domain_hint")) {
+                std::cerr << "Smoke test failed: mobile L-band parser did not expose plugin/service-domain fields.\n";
+                return 1;
+            }
+            if (!check_optional_sync_and_parse(
+                    report,
+                    parsed,
+                    vsat::DecodePathType::PluginPayloadHandoff,
+                    "PluginPayloadHandoff_MobileLBand")) {
                 return 1;
             }
         }
@@ -1101,6 +1191,47 @@ int main() {
             if (has_decode_plan(parsed, vsat::DecodePathType::NavigationSpreadAcquisition) ||
                 has_decode_plan(parsed, vsat::DecodePathType::AnalogNarrowbandMonitor)) {
                 std::cerr << "Smoke test failed: Ka-band broadband case unexpectedly exposed navigation/analog decode paths.\n";
+                return 1;
+            }
+        }
+
+        {
+            const vsat::TargetReport report = make_handoff_report(
+                11200.0e6,
+                2.0e6,
+                0.0,
+                10.0,
+                vsat::ModulationType::Unknown,
+                0.28,
+                0.14,
+                0.10,
+                3,
+                0.34,
+                0.30,
+                0.62,
+                0.66);
+            const auto parsed = parser.parse(report);
+            if (parsed.family != vsat::ProtocolFamily::GenericSatcom) {
+                std::cerr << "Smoke test failed: military generic case did not remain on GenericSatcom family.\n";
+                return 1;
+            }
+            if (!has_signal_match_token(parsed, "Military")) {
+                std::cerr << "Smoke test failed: military generic case did not retain military catalog match.\n";
+                return 1;
+            }
+            if (!has_decode_plan(parsed, vsat::DecodePathType::PluginPayloadHandoff)) {
+                std::cerr << "Smoke test failed: military generic case did not expose plugin payload handoff decode plan.\n";
+                return 1;
+            }
+            if (!has_protocol_field(parsed, "decoder_plugin_key")) {
+                std::cerr << "Smoke test failed: military generic parser did not expose plugin handoff fields.\n";
+                return 1;
+            }
+            if (!check_optional_sync_and_parse(
+                    report,
+                    parsed,
+                    vsat::DecodePathType::PluginPayloadHandoff,
+                    "PluginPayloadHandoff_Military")) {
                 return 1;
             }
         }

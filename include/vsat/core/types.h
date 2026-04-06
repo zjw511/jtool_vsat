@@ -48,6 +48,7 @@ enum class DecodePathType {
     DVBS2BasebandFrame,
     CCSDSTransferFrame,
     TTandCBurst,
+    PluginPayloadHandoff,
     OFDMBroadbandGrid,
     NavigationSpreadAcquisition,
     AnalogNarrowbandMonitor
@@ -58,6 +59,7 @@ enum class FrameSyncStrategyType {
     BurstPreambleCorrelation,
     ASMCorrelation,
     BBHeaderSearch,
+    ProtocolHandoffWindow,
     CyclicPrefixCorrelation,
     NoncoherentBurstEnergy,
     CodePhaseSearch,
@@ -465,6 +467,8 @@ inline const char* to_string(DecodePathType type) {
         return "CCSDS_TransferFrame";
     case DecodePathType::TTandCBurst:
         return "TTandC_Burst";
+    case DecodePathType::PluginPayloadHandoff:
+        return "Plugin_PayloadHandoff";
     case DecodePathType::OFDMBroadbandGrid:
         return "OFDM_BroadbandGrid";
     case DecodePathType::NavigationSpreadAcquisition:
@@ -484,6 +488,8 @@ inline const char* to_string(FrameSyncStrategyType type) {
         return "ASMCorrelation";
     case FrameSyncStrategyType::BBHeaderSearch:
         return "BBHeaderSearch";
+    case FrameSyncStrategyType::ProtocolHandoffWindow:
+        return "ProtocolHandoffWindow";
     case FrameSyncStrategyType::CyclicPrefixCorrelation:
         return "CyclicPrefixCorrelation";
     case FrameSyncStrategyType::NoncoherentBurstEnergy:

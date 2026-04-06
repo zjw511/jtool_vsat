@@ -1690,6 +1690,11 @@ void attach_waveform_candidates(ProtocolParseResult& result, const TargetReport&
 void attach_decode_plans(ProtocolParseResult& result, const TargetReport& report) {
     const double ais_confidence = match_confidence_by_token(result.signal_matches, "AIS");
     const double cospas_confidence = match_confidence_by_token(result.signal_matches, "COSPAS");
+    const double iridium_confidence = match_confidence_by_token(result.signal_matches, "Iridium");
+    const double inmarsat_confidence = match_confidence_by_token(result.signal_matches, "Inmarsat");
+    const double thuraya_confidence = match_confidence_by_token(result.signal_matches, "Thuraya");
+    const double globalstar_confidence = match_confidence_by_token(result.signal_matches, "Globalstar");
+    const double military_confidence = match_confidence_by_token(result.signal_matches, "Military");
     const double gps_confidence = match_confidence_by_token(result.signal_matches, "GPS");
     const double galileo_confidence = match_confidence_by_token(result.signal_matches, "Galileo");
     const double glonass_confidence = match_confidence_by_token(result.signal_matches, "Glonass");
@@ -1706,6 +1711,8 @@ void attach_decode_plans(ProtocolParseResult& result, const TargetReport& report
     const double ofdm_confidence = waveform_confidence(result, WaveformCandidateType::OFDM);
     const double navigation_confidence =
         std::max({gps_confidence, galileo_confidence, glonass_confidence, beidou_confidence});
+    const double mobile_satcom_confidence =
+        std::max({iridium_confidence, inmarsat_confidence, thuraya_confidence, globalstar_confidence});
     const double leo_network_confidence =
         std::max({oneweb_confidence, starlink_confidence, kuiper_confidence, telesat_confidence});
 
@@ -1874,6 +1881,56 @@ void attach_decode_plans(ProtocolParseResult& result, const TargetReport& report
             true,
             "estimate OFDM symbol grid using cyclic prefix and pilot lattice search",
             "Use cyclic-prefix correlation and grid estimation before subcarrier demapping and proprietary frame inference.");
+    }
+
+    if (result.family == ProtocolFamily::BroadbandVSAT) {
+        const std::size_t minimum_fragment_bits =
+            std::max<std::size_t>(96U, std::min<std::size_t>(result.handoff.bit_count, 512U));
+        const double fragment_score =
+            clamp01(static_cast<double>(std::min<std::size_t>(result.handoff.bit_count, 1024U)) / 1024.0);
+        const double confidence =
+            0.28 +
+            0.24 * clamp01(result.confidence) +
+            0.18 * clamp01(report.demodulation.mean_bit_confidence) +
+            0.14 * fragment_score +
+            0.08 * clamp01(report.demodulation.quality_score);
+        push_decode_plan(
+            result,
+            DecodePathType::PluginPayloadHandoff,
+            FrameSyncStrategyType::ProtocolHandoffWindow,
+            confidence,
+            report.parameters.symbol_rate_bps,
+            minimum_fragment_bits,
+            false,
+            false,
+            false,
+            "promote screened broadband handoff bits into a plugin-ready packet/fragment parser window",
+            "Use protocol handoff bits directly as a broadband packet/fragment entry before proprietary encapsulation plugins.");
+    }
+
+    if (result.family == ProtocolFamily::GenericSatcom) {
+        const std::size_t minimum_fragment_bits =
+            std::max<std::size_t>(64U, std::min<std::size_t>(result.handoff.bit_count, 256U));
+        const double fragment_score =
+            clamp01(static_cast<double>(std::min<std::size_t>(result.handoff.bit_count, 512U)) / 512.0);
+        const double confidence =
+            0.24 +
+            0.20 * clamp01(result.confidence) +
+            0.16 * fragment_score +
+            0.12 * clamp01(report.demodulation.mean_bit_confidence) +
+            0.10 * clamp01(std::max(mobile_satcom_confidence, military_confidence));
+        push_decode_plan(
+            result,
+            DecodePathType::PluginPayloadHandoff,
+            FrameSyncStrategyType::ProtocolHandoffWindow,
+            confidence,
+            report.parameters.symbol_rate_bps,
+            minimum_fragment_bits,
+            false,
+            false,
+            false,
+            "promote screened generic/mobile/proprietary handoff bits into a plugin-ready payload window",
+            "Use protocol handoff bits directly as a generic/mobile/proprietary plugin entry when no public frame structure is available.");
     }
 
     if (result.decode_plans.empty()) {

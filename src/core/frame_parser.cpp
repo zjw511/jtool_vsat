@@ -2079,6 +2079,98 @@ FrameParseResult parse_analog_monitor(const TargetReport& report, const FrameSyn
     return result;
 }
 
+FrameParseResult parse_plugin_handoff(const TargetReport& report, const FrameSyncMatch& match) {
+    FrameParseResult result;
+    result.success = match.success;
+    result.path = DecodePathType::PluginPayloadHandoff;
+    result.frame_sync_strategy = match.frame_sync_strategy;
+    result.payload_bit_offset = match.payload_bit_offset > 0 ? match.payload_bit_offset : match.bit_offset;
+    result.payload_bit_length = match.payload_bit_length;
+    result.payload_sample_offset = match.sample_offset;
+
+    const std::string plugin_family = protocol_field_value(report, "decoder_plugin_family");
+    const std::string plugin_key = protocol_field_value(report, "decoder_plugin_key");
+    const std::string plugin_stage = protocol_field_value(report, "decoder_plugin_stage");
+    const std::string plugin_contract = protocol_field_value(report, "decoder_plugin_contract");
+    const std::string plugin_priority = protocol_field_value(report, "decoder_plugin_priority");
+    const std::string service_domain = protocol_field_value(report, "service_domain_hint");
+    const std::string service_hint = protocol_field_value(report, "service_hint");
+    const std::string framing_hint = protocol_field_value(report, "framing_hint");
+    const std::string adaptive_modcod_hint = protocol_field_value(report, "adaptive_modcod_hint");
+    const std::string signal_modulation_hint = protocol_field_value(report, "signal_modulation_hint");
+    const std::string signal_application = protocol_field_value(report, "signal_application");
+    const std::string signal_band = protocol_field_value(report, "signal_band");
+    const SignalCatalogMatch* signal_match = recommended_signal_match(report);
+    const std::string signal_system_hint = signal_match != nullptr ? signal_match->system_name : "Unknown";
+    const std::string fragment_preview_hex =
+        (report.protocol.handoff.valid && !report.protocol.handoff.hard_bits.empty())
+            ? bits_to_hex_string(
+                  report.protocol.handoff.hard_bits,
+                  result.payload_bit_offset,
+                  std::min<std::size_t>(64, result.payload_bit_length))
+            : "";
+
+    std::string payload_entry_class = "plugin_payload_fragment";
+    std::string access_pattern_hint = "custom_payload_fragment";
+    std::string payload_stage_state =
+        result.payload_bit_length >= 128U ? "plugin_fragment_ready"
+                                          : (result.payload_bit_length >= 32U ? "plugin_fragment_partial"
+                                                                              : "plugin_fragment_thin");
+
+    if (plugin_family == "broadband_vsat") {
+        payload_entry_class = "broadband_packet_fragment";
+        access_pattern_hint = "packetized_broadband_or_encapsulation_fragment";
+    } else if (plugin_family == "mobile_lband_satcom") {
+        payload_entry_class = "mobile_lband_fragment";
+        access_pattern_hint = "mobile_lband_burst_or_channel_fragment";
+    } else if (plugin_family == "generic_satcom") {
+        payload_entry_class = "generic_private_fragment";
+        access_pattern_hint = "generic_or_proprietary_payload_fragment";
+    } else if (plugin_family == "analog_transponder") {
+        payload_entry_class = "analog_plugin_handoff";
+        access_pattern_hint = "audio_video_subcarrier_monitor";
+    }
+
+    if (signal_system_hint.find("Iridium") != std::string::npos) {
+        access_pattern_hint = "iridium_burst_or_ring_channel_candidate";
+    } else if (signal_system_hint.find("Globalstar") != std::string::npos) {
+        access_pattern_hint = "globalstar_cdma_or_packet_fragment";
+    } else if (signal_system_hint.find("Thuraya") != std::string::npos ||
+               signal_system_hint.find("Inmarsat") != std::string::npos) {
+        access_pattern_hint = "lband_continuous_or_tdma_fragment";
+    } else if (signal_system_hint.find("Military") != std::string::npos) {
+        access_pattern_hint = "private_military_payload_fragment";
+    }
+
+    result.fields.push_back(make_field("plugin_payload_ready", result.success ? "yes" : "no", result.success ? 0.82 : 0.40));
+    result.fields.push_back(make_field("plugin_family", plugin_family.empty() ? "unknown" : plugin_family, plugin_family.empty() ? 0.30 : 0.78));
+    result.fields.push_back(make_field("plugin_key", plugin_key.empty() ? "unknown" : plugin_key, plugin_key.empty() ? 0.30 : 0.78));
+    result.fields.push_back(make_field("plugin_stage", plugin_stage.empty() ? "unknown" : plugin_stage, plugin_stage.empty() ? 0.28 : 0.74));
+    result.fields.push_back(make_field("plugin_contract", plugin_contract.empty() ? "unknown" : plugin_contract, plugin_contract.empty() ? 0.26 : 0.72));
+    result.fields.push_back(make_field("plugin_priority", plugin_priority.empty() ? "unknown" : plugin_priority, plugin_priority.empty() ? 0.24 : 0.70));
+    result.fields.push_back(make_field("payload_entry_class", payload_entry_class, 0.76));
+    result.fields.push_back(make_field("access_pattern_hint", access_pattern_hint, 0.74));
+    result.fields.push_back(make_field("payload_stage_state", payload_stage_state, 0.74));
+    result.fields.push_back(make_field("payload_fragment_bits_visible", std::to_string(result.payload_bit_length), 0.82));
+    result.fields.push_back(make_field("payload_fragment_coverage", format_decimal(match.payload_coverage, 4), 0.76));
+    result.fields.push_back(make_field("handoff_profile", match.handoff_profile.empty() ? "Plugin_Handoff_Window" : match.handoff_profile, 0.76));
+    result.fields.push_back(make_field("signal_system_hint", signal_system_hint, signal_system_hint == "Unknown" ? 0.20 : 0.74));
+    result.fields.push_back(make_field("signal_band_hint", signal_band.empty() ? "Unknown" : signal_band, signal_band.empty() ? 0.20 : 0.70));
+    result.fields.push_back(make_field("signal_modulation_hint", signal_modulation_hint.empty() ? "Unknown" : signal_modulation_hint, signal_modulation_hint.empty() ? 0.20 : 0.68));
+    result.fields.push_back(make_field("signal_application_hint", signal_application.empty() ? "Unknown" : signal_application, signal_application.empty() ? 0.20 : 0.68));
+    result.fields.push_back(make_field("service_domain_hint", service_domain.empty() ? "Unknown" : service_domain, service_domain.empty() ? 0.20 : 0.68));
+    result.fields.push_back(make_field("service_hint", service_hint.empty() ? "Unknown" : service_hint, service_hint.empty() ? 0.20 : 0.68));
+    result.fields.push_back(make_field("framing_hint", framing_hint.empty() ? "Unknown" : framing_hint, framing_hint.empty() ? 0.20 : 0.68));
+    result.fields.push_back(make_field("adaptive_modcod_hint", adaptive_modcod_hint.empty() ? "Unknown" : adaptive_modcod_hint, adaptive_modcod_hint.empty() ? 0.20 : 0.66));
+    if (!fragment_preview_hex.empty()) {
+        result.fields.push_back(make_field("payload_fragment_preview_hex", fragment_preview_hex, 0.70));
+    }
+
+    result.note =
+        "Promoted protocol handoff bits into a structured plugin payload entry for broadband/mobile/proprietary chains.";
+    return result;
+}
+
 FrameParseResult parse_dvb_bbheader(const TargetReport& report, const FrameSyncMatch& match) {
     FrameParseResult result;
     result.path = DecodePathType::DVBS2BasebandFrame;
@@ -2300,6 +2392,8 @@ FrameParseResult FrameParser::parse(const TargetReport& report) const {
         return parse_ccsds(report, match);
     case DecodePathType::TTandCBurst:
         return parse_ttc(report, match);
+    case DecodePathType::PluginPayloadHandoff:
+        return parse_plugin_handoff(report, match);
     case DecodePathType::OFDMBroadbandGrid:
         return parse_ofdm(report, match);
     case DecodePathType::NavigationSpreadAcquisition:

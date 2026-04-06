@@ -530,6 +530,22 @@ std::string decode_specific_label(const TargetReport& report) {
         }
     }
 
+    if (path == DecodePathType::PluginPayloadHandoff) {
+        const std::string plugin_family = tokenized(field_value(report.frame_parse.fields, "plugin_family"));
+        const std::string plugin_key = tokenized(field_value(report.frame_parse.fields, "plugin_key"));
+        const std::string system = tokenized(best_signal_name(report));
+        if (!system.empty() && !plugin_family.empty()) {
+            return "PLUGIN_" + system + "_" + plugin_family;
+        }
+        if (!plugin_key.empty()) {
+            return "PLUGIN_" + plugin_key;
+        }
+        if (!plugin_family.empty()) {
+            return "PLUGIN_" + plugin_family;
+        }
+        return "PLUGIN_ENTRY";
+    }
+
     if (path == DecodePathType::DVBS2BasebandFrame) {
         return dvb_stream_label_hint(report);
     }
@@ -658,6 +674,13 @@ std::string decorated_decode_path(const TargetReport& report, DecodePathType pat
         return decode + "[" + readiness + "]";
     }
 
+    if (path == DecodePathType::PluginPayloadHandoff) {
+        const std::string stage = tokenized(field_value(report.frame_parse.fields, "plugin_stage"));
+        if (!stage.empty()) {
+            return decode + "[" + stage + "]";
+        }
+    }
+
     return decode;
 }
 
@@ -715,6 +738,27 @@ std::string decode_rationale(const TargetReport& report, DecodePathType path) {
                << (state.empty() ? "Unknown" : state)
                << ", readiness="
                << readiness
+               << ".";
+        return stream.str();
+    }
+
+    if (path == DecodePathType::PluginPayloadHandoff) {
+        const std::string plugin_family = field_value(report.frame_parse.fields, "plugin_family");
+        const std::string plugin_key = field_value(report.frame_parse.fields, "plugin_key");
+        const std::string plugin_stage = field_value(report.frame_parse.fields, "plugin_stage");
+        const std::string payload_state = field_value(report.frame_parse.fields, "payload_stage_state");
+        const std::string system = best_signal_name(report);
+        std::ostringstream stream;
+        stream << "Plugin payload context: system="
+               << (system.empty() ? "Unknown" : system)
+               << ", family="
+               << (plugin_family.empty() ? "Unknown" : plugin_family)
+               << ", key="
+               << (plugin_key.empty() ? "Unknown" : plugin_key)
+               << ", stage="
+               << (plugin_stage.empty() ? "Unknown" : plugin_stage)
+               << ", payload_state="
+               << (payload_state.empty() ? "Unknown" : payload_state)
                << ".";
         return stream.str();
     }

@@ -323,6 +323,20 @@ const SignalCatalogMatch* recommended_signal_match(const TargetReport& report) {
     return nullptr;
 }
 
+std::string protocol_field_value(const TargetReport& report, const std::string& name) {
+    for (auto it = report.protocol.parsed_fields.rbegin(); it != report.protocol.parsed_fields.rend(); ++it) {
+        if (it->name == name) {
+            return it->value;
+        }
+    }
+    for (auto it = report.protocol.summary_fields.rbegin(); it != report.protocol.summary_fields.rend(); ++it) {
+        if (it->name == name) {
+            return it->value;
+        }
+    }
+    return "";
+}
+
 std::string infer_navigation_system_hint(const TargetReport& report) {
     const SignalCatalogMatch* signal_match = recommended_signal_match(report);
     std::string combined;
@@ -980,6 +994,80 @@ FrameSyncMatch make_match(
     match.confidence = clamp01(0.45 * plan.confidence + 0.55 * pattern_quality);
     match.pattern_name = pattern_name;
     match.note = note;
+    return match;
+}
+
+FrameSyncMatch synchronize_plugin_handoff(
+    const TargetReport& report,
+    const DecodePlan& plan) {
+    FrameSyncMatch match;
+    match.decode_path = DecodePathType::PluginPayloadHandoff;
+    match.frame_sync_strategy = FrameSyncStrategyType::ProtocolHandoffWindow;
+    match.pattern_name = "PROTOCOL_HANDOFF_WINDOW";
+    match.estimated_frame_length_bits = plan.minimum_payload_bits;
+    match.handoff_profile =
+        report.protocol.handoff.handoff_profile.empty()
+            ? "Plugin_Handoff_Window"
+            : report.protocol.handoff.handoff_profile;
+
+    const HandoffWindow window = handoff_window(report);
+    if (!window.valid) {
+        match.note = "Plugin payload handoff requires protocol handoff bits.";
+        return match;
+    }
+
+    const std::size_t minimum_bits = std::max<std::size_t>(32U, plan.minimum_payload_bits);
+    const std::size_t preferred_payload_bits = std::max<std::size_t>(
+        std::max<std::size_t>(plan.minimum_payload_bits, report.protocol.handoff.preferred_payload_target_bits),
+        static_cast<std::size_t>(128U));
+    const double soft_confidence = mean_soft_confidence(
+        report.protocol.handoff.soft_bit_metrics,
+        window.start,
+        window.bits);
+    const double fragment_readiness = search_window_readiness_score(
+        window.bits,
+        minimum_bits,
+        preferred_payload_bits,
+        report.protocol.handoff.prefer_long_fragment);
+    const double quality = handoff_quality_score(report);
+    const double signal_match_confidence = inferred_signal_match_confidence(report);
+    match.success = window.bits >= minimum_bits;
+    if (!match.success) {
+        std::ostringstream stream;
+        stream << "Plugin payload handoff needs at least " << minimum_bits
+               << " bits, available=" << window.bits << ".";
+        match.note = stream.str();
+        return match;
+    }
+
+    match.bit_offset = window.start;
+    match.sample_offset = 0;
+    match.matched_bits = std::min<std::size_t>(window.bits, std::max<std::size_t>(32U, minimum_bits));
+    match.payload_bit_offset = window.start;
+    match.payload_bit_length = window.bits;
+    match.payload_coverage = ratio_score(window.bits, preferred_payload_bits);
+    match.header_crc_valid = false;
+    match.confidence = clamp01(
+        0.34 * plan.confidence +
+        0.22 * fragment_readiness +
+        0.18 * quality +
+        0.14 * soft_confidence +
+        0.12 * signal_match_confidence);
+
+    std::ostringstream stream;
+    const SignalCatalogMatch* signal_match = recommended_signal_match(report);
+    stream << "Promoted protocol handoff window to plugin payload entry, "
+           << "window=[" << window.start << "," << window.end << ")"
+           << ", bits=" << window.bits
+           << ", fragment_readiness=" << fragment_readiness
+           << ", handoff_quality=" << quality
+           << ", soft_confidence=" << soft_confidence
+           << ", payload_coverage=" << match.payload_coverage
+           << ", plugin_key=" << protocol_field_value(report, "decoder_plugin_key")
+           << ", plugin_stage=" << protocol_field_value(report, "decoder_plugin_stage")
+           << ", signal_system=" << (signal_match != nullptr ? signal_match->system_name : "Unknown")
+           << ", handoff_profile=" << match.handoff_profile << ".";
+    match.note = stream.str();
     return match;
 }
 
@@ -1679,6 +1767,12 @@ FrameSyncResult FrameSynchronizer::synchronize(const TargetReport& report) const
                 continue;
             }
             match = synchronize_ttc(report, plan, config_.max_pattern_bit_errors);
+            break;
+        case DecodePathType::PluginPayloadHandoff:
+            if (!report.protocol.handoff.valid || report.protocol.handoff.hard_bits.empty()) {
+                continue;
+            }
+            match = synchronize_plugin_handoff(report, plan);
             break;
         case DecodePathType::OFDMBroadbandGrid:
             if (report.iq_capture.samples.empty()) {
