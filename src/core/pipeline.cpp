@@ -54,10 +54,15 @@ std::vector<TargetReport> AnalyzerPipeline::analyze(const SpectrumFrame& frame) 
         report.protocol = protocol_parser_.parse(report);
         report.frame_sync = frame_synchronizer_.synchronize(report);
         report.frame_parse = frame_parser_.parse(report);
+        reports.push_back(report);
+    }
+
+    gnss_navigation_solver_.solve(reports);
+
+    for (auto& report : reports) {
         report.sorted = result_sorter_.classify(report);
         report.final_decode = final_decoder_.decode(report);
         report.final_decode = plugin_runtime_.finalize(report, report.final_decode);
-        reports.push_back(report);
     }
 
     return reports;

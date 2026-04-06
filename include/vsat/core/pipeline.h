@@ -7,6 +7,7 @@
 #include "vsat/core/final_decoder.h"
 #include "vsat/core/frame_parser.h"
 #include "vsat/core/frame_synchronizer.h"
+#include "vsat/core/gnss_navigation_solver.h"
 #include "vsat/core/iq_synchronizer.h"
 #include "vsat/core/modulation_classifier.h"
 #include "vsat/core/modulation_feature_extractor.h"
@@ -42,6 +43,7 @@ private:
     ResultSorter result_sorter_;
     FinalDecoder final_decoder_;
     PluginRuntime plugin_runtime_;
+    mutable GNSSNavigationSolver gnss_navigation_solver_;
 };
 
 }  // namespace vsat

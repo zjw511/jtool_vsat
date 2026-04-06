@@ -17,6 +17,10 @@ set(VSAT_CORE_SOURCES
     src/core/iq_file_io.cpp
     src/core/frame_synchronizer.cpp
     src/core/frame_parser.cpp
+    src/core/final_decoder.cpp
+    src/core/plugin_runtime.cpp
+    src/core/scan_tracker.cpp
+    src/core/gnss_navigation_solver.cpp
     src/core/constellation_feature_extractor.cpp
     src/core/modulation_classifier.cpp
     src/core/demodulator.cpp

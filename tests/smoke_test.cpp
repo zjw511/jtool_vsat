@@ -2,6 +2,7 @@
 #include "vsat/core/final_decoder.h"
 #include "vsat/core/frame_parser.h"
 #include "vsat/core/frame_synchronizer.h"
+#include "vsat/core/gnss_navigation_solver.h"
 #include "vsat/core/iq_file_io.h"
 #include "vsat/core/pipeline.h"
 #include "vsat/core/plugin_runtime.h"
@@ -12,12 +13,15 @@
 #include "vsat/core/synthetic_signal.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <filesystem>
 #include <fstream>
+#include <iomanip>
 #include <initializer_list>
 #include <cstdint>
 #include <iostream>
+#include <sstream>
 #include <string>
 
 namespace {
@@ -349,6 +353,86 @@ std::string final_field_value(const vsat::FinalDecodeResult& final_decode, const
     return "";
 }
 
+void append_frame_field(vsat::TargetReport& report, const std::string& name, const std::string& value, double confidence) {
+    report.frame_parse.fields.push_back({name, value, confidence});
+}
+
+std::string format_test_decimal(double value, int precision) {
+    std::ostringstream stream;
+    stream << std::fixed << std::setprecision(precision) << value;
+    return stream.str();
+}
+
+struct TestGpsOrbit {
+    std::string prn;
+    double toe_s = 0.0;
+    double toc_s = 0.0;
+    double sqrt_a_sqrtm = 5153.63949069;
+    double mean_anomaly_rad = 0.0;
+    double omega0_rad = 0.0;
+    double i0_rad = 0.9599310886;
+    double omega_rad = 0.0;
+    double omega_dot_rad_s = 0.0;
+};
+
+std::array<double, 3> test_gps_position(const TestGpsOrbit& orbit, double transmit_time_s) {
+    constexpr double kMu = 3.986005e14;
+    constexpr double kEarthRate = 7.2921151467e-5;
+    const double semi_major_axis_m = orbit.sqrt_a_sqrtm * orbit.sqrt_a_sqrtm;
+    const double tk_s = transmit_time_s - orbit.toe_s;
+    const double n0_rad_s = std::sqrt(kMu / (semi_major_axis_m * semi_major_axis_m * semi_major_axis_m));
+    const double u = orbit.mean_anomaly_rad + n0_rad_s * tk_s + orbit.omega_rad;
+    const double radius_m = semi_major_axis_m;
+    const double x_orbital_m = radius_m * std::cos(u);
+    const double y_orbital_m = radius_m * std::sin(u);
+    const double omega = orbit.omega0_rad + (orbit.omega_dot_rad_s - kEarthRate) * tk_s - kEarthRate * orbit.toe_s;
+    const double cos_omega = std::cos(omega);
+    const double sin_omega = std::sin(omega);
+    const double cos_i = std::cos(orbit.i0_rad);
+    const double sin_i = std::sin(orbit.i0_rad);
+    return {
+        x_orbital_m * cos_omega - y_orbital_m * cos_i * sin_omega,
+        x_orbital_m * sin_omega + y_orbital_m * cos_i * cos_omega,
+        y_orbital_m * sin_i,
+    };
+}
+
+std::array<double, 3> test_gps_velocity(const TestGpsOrbit& orbit, double transmit_time_s) {
+    const auto plus = test_gps_position(orbit, transmit_time_s + 0.5);
+    const auto minus = test_gps_position(orbit, transmit_time_s - 0.5);
+    return {
+        plus[0] - minus[0],
+        plus[1] - minus[1],
+        plus[2] - minus[2],
+    };
+}
+
+void append_generic_kepler_ephemeris(vsat::TargetReport& report, const TestGpsOrbit& orbit) {
+    append_frame_field(report, "gnss_orbit_model", "kepler_broadcast", 0.86);
+    append_frame_field(report, "gnss_toc_s", format_test_decimal(orbit.toc_s, 3), 0.84);
+    append_frame_field(report, "gnss_toe_s", format_test_decimal(orbit.toe_s, 3), 0.84);
+    append_frame_field(report, "gnss_group_delay_s", "0.000000000000", 0.80);
+    append_frame_field(report, "gnss_clock_bias_s", "0.000000000000", 0.80);
+    append_frame_field(report, "gnss_clock_drift_sps", "0.000000000000000", 0.78);
+    append_frame_field(report, "gnss_clock_drift_rate_sps2", "0.000000000000000", 0.76);
+    append_frame_field(report, "gnss_crs_m", "0.000", 0.76);
+    append_frame_field(report, "gnss_delta_n_rad_s", "0.000000000000000", 0.76);
+    append_frame_field(report, "gnss_mean_anomaly_rad", format_test_decimal(orbit.mean_anomaly_rad, 12), 0.82);
+    append_frame_field(report, "gnss_cuc_rad", "0.000000000000000", 0.74);
+    append_frame_field(report, "gnss_eccentricity", "0.000000000000", 0.78);
+    append_frame_field(report, "gnss_cus_rad", "0.000000000000000", 0.74);
+    append_frame_field(report, "gnss_semi_major_axis_m", format_test_decimal(orbit.sqrt_a_sqrtm * orbit.sqrt_a_sqrtm, 3), 0.80);
+    append_frame_field(report, "gnss_cic_rad", "0.000000000000000", 0.74);
+    append_frame_field(report, "gnss_right_ascension_rad", format_test_decimal(orbit.omega0_rad, 12), 0.82);
+    append_frame_field(report, "gnss_cis_rad", "0.000000000000000", 0.74);
+    append_frame_field(report, "gnss_inclination_rad", format_test_decimal(orbit.i0_rad, 12), 0.80);
+    append_frame_field(report, "gnss_crc_m", "0.000", 0.74);
+    append_frame_field(report, "gnss_argument_of_perigee_rad", format_test_decimal(orbit.omega_rad, 12), 0.80);
+    append_frame_field(report, "gnss_right_ascension_rate_rad_s", format_test_decimal(orbit.omega_dot_rad_s, 15), 0.76);
+    append_frame_field(report, "gnss_inclination_rate_rad_s", "0.000000000000000", 0.74);
+    append_frame_field(report, "gnss_navigation_message_complete", "yes", 0.86);
+}
+
 std::vector<int> build_ais_message_bits(
     unsigned message_type,
     unsigned repeat_indicator,
@@ -608,6 +692,83 @@ std::vector<int> build_ais_message19_bits(
     append_bits(message, bits_from_u32(assigned_mode, 1));
     if (message.size() < 312) {
         message.resize(312, 0);
+    }
+    return message;
+}
+
+std::vector<int> build_ais_message21_bits(
+    unsigned repeat_indicator,
+    unsigned mmsi,
+    unsigned aid_type,
+    const std::string& aid_name,
+    int longitude_raw,
+    int latitude_raw,
+    unsigned to_bow,
+    unsigned to_stern,
+    unsigned to_port,
+    unsigned to_starboard,
+    unsigned epfd_type,
+    unsigned utc_second,
+    unsigned off_position,
+    unsigned regional_reserved,
+    unsigned raim,
+    unsigned virtual_aid,
+    unsigned assigned_mode,
+    const std::string& extension_name) {
+    std::vector<int> message;
+    append_bits(message, bits_from_u32(21, 6));
+    append_bits(message, bits_from_u32(repeat_indicator, 2));
+    append_bits(message, bits_from_u32(mmsi, 30));
+    append_bits(message, bits_from_u32(aid_type, 5));
+    append_ais_sixbit_text(message, aid_name, 20);
+    append_bits(message, bits_from_u32(1, 1));
+    append_bits(message, bits_from_signed(longitude_raw, 28));
+    append_bits(message, bits_from_signed(latitude_raw, 27));
+    append_bits(message, bits_from_u32(to_bow, 9));
+    append_bits(message, bits_from_u32(to_stern, 9));
+    append_bits(message, bits_from_u32(to_port, 6));
+    append_bits(message, bits_from_u32(to_starboard, 6));
+    append_bits(message, bits_from_u32(epfd_type, 4));
+    append_bits(message, bits_from_u32(utc_second, 6));
+    append_bits(message, bits_from_u32(off_position, 1));
+    append_bits(message, bits_from_u32(regional_reserved, 8));
+    append_bits(message, bits_from_u32(raim, 1));
+    append_bits(message, bits_from_u32(virtual_aid, 1));
+    append_bits(message, bits_from_u32(assigned_mode, 1));
+    append_bits(message, bits_from_u32(0, 1));
+    append_ais_sixbit_text(message, extension_name, 14);
+    if (message.size() < 356) {
+        message.resize(356, 0);
+    }
+    return message;
+}
+
+std::vector<int> build_ais_message27_bits(
+    unsigned repeat_indicator,
+    unsigned mmsi,
+    unsigned position_accuracy,
+    unsigned raim,
+    unsigned navigation_status,
+    int longitude_raw,
+    int latitude_raw,
+    unsigned speed_over_ground,
+    unsigned course_over_ground,
+    unsigned gnss_status) {
+    std::vector<int> message;
+    append_bits(message, bits_from_u32(27, 6));
+    append_bits(message, bits_from_u32(repeat_indicator, 2));
+    append_bits(message, bits_from_u32(mmsi, 30));
+    append_bits(message, bits_from_u32(position_accuracy, 1));
+    append_bits(message, bits_from_u32(raim, 1));
+    append_bits(message, bits_from_u32(navigation_status, 4));
+    append_bits(message, bits_from_signed(longitude_raw, 18));
+    append_bits(message, bits_from_signed(latitude_raw, 17));
+    append_bits(message, bits_from_u32(speed_over_ground, 6));
+    append_bits(message, bits_from_u32(course_over_ground, 9));
+    append_bits(message, bits_from_u32(gnss_status, 1));
+    append_bits(message, bits_from_u32(0, 1));
+    if (message.size() < 96) {
+        message.resize(96, 0);
     }
     return message;
 }
@@ -1769,6 +1930,82 @@ int main() {
         }
 
         {
+            std::vector<int> bits = {1, 1, 0, 1};
+            append_bits(bits, alternating_bits(24, 0));
+            append_bits(bits, bits_from_u32(0x7E, 8));
+            append_bits(bits, build_ais_message21_bits(0, 993001234U, 18, "SAFE WATER", 73812000, 22476000, 9, 4, 2, 2, 1, 17, 0, 3, 1, 1, 0, "EAST"));
+            const auto report = make_frame_sync_target(
+                bits,
+                vsat::DecodePathType::AISGMSK,
+                vsat::FrameSyncStrategyType::BurstPreambleCorrelation,
+                356);
+            const auto frame_sync = synchronizer.synchronize(report);
+            if (!frame_sync.ready_for_decode ||
+                frame_sync.matches.empty() ||
+                frame_sync.matches.front().bit_offset != 4 ||
+                frame_sync.matches.front().decode_path != vsat::DecodePathType::AISGMSK) {
+                std::cerr << "Smoke test failed: frame synchronizer did not match AIS type-21 preamble/flag.\n";
+                return 1;
+            }
+            auto parsed_report = report;
+            parsed_report.frame_sync = frame_sync;
+            const auto frame_parse = frame_parser.parse(parsed_report);
+            if (!frame_parse.success ||
+                frame_field_value(frame_parse, "aton_type_hint") != "Beacon_Safe_Water" ||
+                frame_field_value(frame_parse, "aton_name") != "SAFE WATER" ||
+                frame_field_value(frame_parse, "aton_name_extension") != "EAST" ||
+                frame_field_value(frame_parse, "aton_name_full") != "SAFE WATER EAST" ||
+                frame_field_value(frame_parse, "virtual_aid_state") != "virtual_aid" ||
+                frame_field_value(frame_parse, "station_type") != "AidToNavigation" ||
+                frame_field_value(frame_parse, "deep_decode_stage") != "ais_aton_report_parsed") {
+                std::cerr << "Smoke test failed: AIS type-21 parser did not expose Aid-to-Navigation fields.\n";
+                return 1;
+            }
+            if (frame_field_value(frame_parse, "position_tuple_ready") != "yes" ||
+                frame_field_value(frame_parse, "aton_dimension_length_m") != "13" ||
+                frame_field_value(frame_parse, "aton_dimension_width_m") != "4") {
+                std::cerr << "Smoke test failed: AIS type-21 parser did not expose derived position/dimension fields.\n";
+                return 1;
+            }
+        }
+
+        {
+            std::vector<int> bits = {0, 1, 1, 0};
+            append_bits(bits, alternating_bits(24, 0));
+            append_bits(bits, bits_from_u32(0x7E, 8));
+            append_bits(bits, build_ais_message27_bits(0, 412555666U, 1, 1, 5, 12345, 23456, 28, 180, 1));
+            const auto report = make_frame_sync_target(
+                bits,
+                vsat::DecodePathType::AISGMSK,
+                vsat::FrameSyncStrategyType::BurstPreambleCorrelation,
+                96);
+            const auto frame_sync = synchronizer.synchronize(report);
+            if (!frame_sync.ready_for_decode ||
+                frame_sync.matches.empty() ||
+                frame_sync.matches.front().bit_offset != 4 ||
+                frame_sync.matches.front().decode_path != vsat::DecodePathType::AISGMSK) {
+                std::cerr << "Smoke test failed: frame synchronizer did not match AIS type-27 preamble/flag.\n";
+                return 1;
+            }
+            auto parsed_report = report;
+            parsed_report.frame_sync = frame_sync;
+            const auto frame_parse = frame_parser.parse(parsed_report);
+            if (!frame_parse.success ||
+                frame_field_value(frame_parse, "station_type") != "LongRange_Position" ||
+                frame_field_value(frame_parse, "navigation_status_hint") != "moored" ||
+                frame_field_value(frame_parse, "gnss_status_hint") != "gnss_fix_current" ||
+                frame_field_value(frame_parse, "deep_decode_stage") != "ais_long_range_report_parsed") {
+                std::cerr << "Smoke test failed: AIS type-27 parser did not expose long-range fields.\n";
+                return 1;
+            }
+            if (frame_field_value(frame_parse, "position_tuple_ready") != "yes" ||
+                frame_field_value(frame_parse, "course_over_ground_deg") != "90.0") {
+                std::cerr << "Smoke test failed: AIS type-27 parser did not expose derived long-range navigation fields.\n";
+                return 1;
+            }
+        }
+
+        {
             std::vector<int> bits = {0, 1, 0, 1};
             append_bits(bits, alternating_bits(16, 1));
             append_bits(bits, bits_from_u32(0xA5C3F0, 24));
@@ -1806,8 +2043,11 @@ int main() {
                 !has_frame_field(frame_parse, "beacon_identity_fragment_hex") ||
                 !has_frame_field(frame_parse, "beacon_identity_fragment_15hex") ||
                 !has_frame_field(frame_parse, "beacon_format_name") ||
+                !has_frame_field(frame_parse, "beacon_message_length_class") ||
                 !has_frame_field(frame_parse, "beacon_country_code_hex") ||
                 !has_frame_field(frame_parse, "beacon_protocol_code_hex") ||
+                !has_frame_field(frame_parse, "beacon_serial_fragment_hex") ||
+                !has_frame_field(frame_parse, "beacon_registry_key") ||
                 !has_frame_field(frame_parse, "beacon_identity_status") ||
                 frame_field_value(frame_parse, "l4_contract_ready") != "yes") {
                 std::cerr << "Smoke test failed: COSPAS-SARSAT parser did not expose deep-decode burst words.\n";
@@ -1975,7 +2215,7 @@ int main() {
                     0));
             append_bits(bits, bits_from_u32((1U << 15U) | (1U << 14U) | 64U, 16));
             append_bits(bits, bits_from_u32(0x0800U, 16));
-            bits.insert(bits.end(), 32, 0);
+            bits.insert(bits.end(), 80, 0);
             const auto report = make_frame_sync_target(
                 bits,
                 vsat::DecodePathType::DVBS2BasebandFrame,
@@ -1997,6 +2237,8 @@ int main() {
                 frame_field_value(frame_parse, "gse_end_flag") != "yes" ||
                 frame_field_value(frame_parse, "gse_protocol_type_hex") != "0x0800" ||
                 frame_field_value(frame_parse, "gse_protocol_type_name") != "IPv4" ||
+                !has_frame_field(frame_parse, "gse_payload_offset_bits") ||
+                !has_frame_field(frame_parse, "gse_payload_preview_hex") ||
                 frame_field_value(frame_parse, "deep_decode_stage") != "gse_header_fragment_parsed") {
                 std::cerr << "Smoke test failed: DVB parser did not expose GSE header fields.\n";
                 return 1;
@@ -2051,6 +2293,7 @@ int main() {
                 frame_field_value(frame_parse, "ts_first_packet_pcr_base") != "1752286" ||
                 frame_field_value(frame_parse, "ts_first_packet_pcr_extension") != "257" ||
                 frame_field_value(frame_parse, "ts_first_packet_pcr_27mhz") != "525686057" ||
+                !has_frame_field(frame_parse, "ts_first_packet_payload_preview_hex") ||
                 frame_field_value(frame_parse, "deep_decode_stage") != "mpeg_ts_packet_header_parsed") {
                 std::cerr << "Smoke test failed: DVB parser did not expose TS adaptation/PCR fields.\n";
                 return 1;
@@ -2193,6 +2436,7 @@ int main() {
             if (!has_frame_field(frame_parse, "packet_header_status") ||
                 frame_field_value(frame_parse, "packet_apid") != "291" ||
                 frame_field_value(frame_parse, "packet_sequence_count") != "500" ||
+                frame_field_value(frame_parse, "packet_sequence_key") != "SC42_VC2_APID291_SEQ500" ||
                 !has_frame_field(frame_parse, "packet_length_field") ||
                 !has_frame_field(frame_parse, "packet_service_hint") ||
                 !has_frame_field(frame_parse, "packet_data_field_visible_octets") ||
@@ -2253,7 +2497,9 @@ int main() {
                 frame_field_value(frame_parse, "aos_vc_frame_count_cycle_use_flag") != "yes" ||
                 frame_field_value(frame_parse, "aos_vc_frame_count_cycle") != "9" ||
                 frame_field_value(frame_parse, "aos_signaling_field_hex") != "0xD9" ||
+                frame_field_value(frame_parse, "aos_route_key") != "SC427_VC7_AOSVCFC_1193046" ||
                 frame_field_value(frame_parse, "aos_data_word0_hex") != "0x1234" ||
+                !has_frame_field(frame_parse, "data_field_preview_hex") ||
                 frame_field_value(frame_parse, "deep_decode_stage") != "aos_transfer_frame_header_parsed") {
                 std::cerr << "Smoke test failed: CCSDS parser did not expose AOS transfer-frame fields.\n";
                 return 1;
@@ -2356,6 +2602,10 @@ int main() {
                 frame_field_value(frame_parse, "gps_ephemeris_block") != "subframe3_orbit_plane" ||
                 !has_frame_field(frame_parse, "gps_omega_dot_raw_candidate") ||
                 !has_frame_field(frame_parse, "gps_idot_raw_candidate") ||
+                !has_frame_field(frame_parse, "gps_cic_rad") ||
+                !has_frame_field(frame_parse, "gps_omega0_rad") ||
+                !has_frame_field(frame_parse, "gps_i0_rad") ||
+                !has_frame_field(frame_parse, "gps_omega_dot_rad_s") ||
                 !has_frame_field(frame_parse, "gps_lnav_subframe_payload_hex") ||
                 frame_field_value(frame_parse, "nav_word_alignment_state") != "gps_lnav_preamble_locked") {
                 std::cerr << "Smoke test failed: GNSS parser did not expose GPS LNAV word fields.\n";
@@ -2782,6 +3032,7 @@ int main() {
             report.frame_parse.fields.push_back({"transfer_frame_profile", "TM_SpaceDataLink", 0.84});
             report.frame_parse.fields.push_back({"packet_apid", "2047", 0.82});
             report.frame_parse.fields.push_back({"packet_sequence_count", "42", 0.80});
+            report.frame_parse.fields.push_back({"packet_sequence_key", "SC77_VC1_APID2047_SEQ42", 0.78});
             report.frame_parse.fields.push_back({"packet_service_hint", "telemetry_secondary_header_packet", 0.76});
             report.frame_parse.fields.push_back({"packet_data_field_visible_octets", "32", 0.74});
             report.frame_parse.fields.push_back({"packet_secondary_header_visible_octets", "2", 0.72});
@@ -2791,6 +3042,10 @@ int main() {
             report.frame_parse.fields.push_back({"space_packet_user_data_preview_hex", "0x334455", 0.72});
             report.frame_parse.fields.push_back({"packet_header_preview_hex", "0xAA55", 0.74});
             report.frame_parse.fields.push_back({"ocf_trailer_preview_hex", "0xBEEF", 0.70});
+            report.frame_parse.fields.push_back({"ocf_word_hex", "0xC5ABCDEF", 0.68});
+            report.frame_parse.fields.push_back({"ocf_control_type", "3", 0.66});
+            report.frame_parse.fields.push_back({"ocf_vcid_candidate", "5", 0.66});
+            report.frame_parse.fields.push_back({"ocf_report_payload_hex", "0xABCDEF", 0.64});
             report.frame_parse.fields.push_back({"deep_decode_stage", "ccsds_space_packet_body_parsed", 0.84});
             report.frame_parse.fields.push_back({"deep_decode_scope", "space_packet_payload_zone", 0.80});
             report.frame_parse.fields.push_back({"deep_decode_contract", "ccsds_packet_body_ready", 0.78});
@@ -2803,11 +3058,14 @@ int main() {
                 final_decode.result_type != "CCSDS_SpacePacket" ||
                 final_decode.route_key != "SC77_VC1_APID2047" ||
                 final_field_value(final_decode, "packet_apid") != "2047" ||
+                final_field_value(final_decode, "packet_sequence_key") != "SC77_VC1_APID2047_SEQ42" ||
                 final_field_value(final_decode, "packet_service_hint") != "telemetry_secondary_header_packet" ||
                 final_field_value(final_decode, "space_packet_secondary_header_preview_hex") != "0x1122" ||
                 final_field_value(final_decode, "packet_header_preview_hex") != "0xAA55" ||
                 final_field_value(final_decode, "packet_body_preview_hex") != "0xDEADBEEF" ||
                 final_field_value(final_decode, "ocf_trailer_preview_hex") != "0xBEEF" ||
+                final_field_value(final_decode, "ocf_word_hex") != "0xC5ABCDEF" ||
+                final_field_value(final_decode, "ocf_report_payload_hex") != "0xABCDEF" ||
                 final_field_value(final_decode, "final_terminal_reason") != "ccsds_space_packet_route_and_body_ready" ||
                 final_field_value(final_decode, "final_standard_family") != "public_standard") {
                 std::cerr << "Smoke test failed: final decoder did not materialize CCSDS deep result.\n";
@@ -2831,7 +3089,9 @@ int main() {
             report.frame_parse.fields.push_back({"aos_replay_flag", "yes", 0.76});
             report.frame_parse.fields.push_back({"aos_replay_state", "replay_transfer_frame", 0.74});
             report.frame_parse.fields.push_back({"aos_signaling_field_hex", "0xD9", 0.74});
+            report.frame_parse.fields.push_back({"aos_route_key", "SC427_VC7_AOSVCFC_1193046", 0.72});
             report.frame_parse.fields.push_back({"aos_data_word0_hex", "0x1234", 0.72});
+            report.frame_parse.fields.push_back({"data_field_preview_hex", "0x12345678", 0.72});
             report.frame_parse.fields.push_back({"packet_zone_status", "aos_data_field_visible", 0.70});
             report.frame_parse.fields.push_back({"deep_decode_stage", "aos_transfer_frame_header_parsed", 0.82});
             report.frame_parse.fields.push_back({"deep_decode_scope", "aos_transfer_frame", 0.78});
@@ -2845,6 +3105,8 @@ int main() {
                 final_decode.route_key != "SC427_VC7_AOSVCFC_1193046" ||
                 final_field_value(final_decode, "aos_signaling_field_hex") != "0xD9" ||
                 final_field_value(final_decode, "aos_data_word0_hex") != "0x1234" ||
+                final_field_value(final_decode, "aos_route_key") != "SC427_VC7_AOSVCFC_1193046" ||
+                final_field_value(final_decode, "data_field_preview_hex") != "0x12345678" ||
                 final_field_value(final_decode, "final_terminal_reason") != "deeper_decode_or_plugin_execution_pending") {
                 std::cerr << "Smoke test failed: final decoder did not materialize CCSDS AOS handoff result.\n";
                 return 1;
@@ -2860,7 +3122,13 @@ int main() {
             report.frame_parse.success = true;
             report.frame_parse.path = vsat::DecodePathType::DVBS2BasebandFrame;
             report.frame_parse.fields.push_back({"matype1_stream_format", "TS", 0.86});
+            report.frame_parse.fields.push_back({"mpeg_table_id", "0x00", 0.82});
             report.frame_parse.fields.push_back({"mpeg_table_name", "PAT_actual", 0.84});
+            report.frame_parse.fields.push_back({"mpeg_section_length", "18", 0.78});
+            report.frame_parse.fields.push_back({"mpeg_section_total_bytes", "21", 0.76});
+            report.frame_parse.fields.push_back({"mpeg_section_visible_bytes", "21", 0.76});
+            report.frame_parse.fields.push_back({"mpeg_section_visibility_status", "complete_section_visible", 0.74});
+            report.frame_parse.fields.push_back({"mpeg_section_header_hex", "0x00B0120001C100", 0.74});
             report.frame_parse.fields.push_back({"ts_first_packet_pid", "256", 0.82});
             report.frame_parse.fields.push_back({"payload_preview_hex", "0x47000010", 0.76});
             report.frame_parse.fields.push_back({"deep_decode_stage", "dvb_ts_psi_section_parsed", 0.84});
@@ -2875,6 +3143,8 @@ int main() {
                 final_decode.result_type != "DVB_BBFRAME" ||
                 final_decode.route_key != "PAT_actual_PID_256" ||
                 final_field_value(final_decode, "mpeg_table_name") != "PAT_actual" ||
+                final_field_value(final_decode, "mpeg_table_id") != "0x00" ||
+                final_field_value(final_decode, "mpeg_section_visibility_status") != "complete_section_visible" ||
                 final_field_value(final_decode, "final_terminal_reason") != "dvb_bbheader_and_payload_entry_ready" ||
                 final_field_value(final_decode, "final_standard_family") != "public_standard") {
                 std::cerr << "Smoke test failed: final decoder did not materialize DVB deep result.\n";
@@ -2952,6 +3222,37 @@ int main() {
             report.protocol.family = vsat::ProtocolFamily::DVBS2;
             report.frame_parse.success = true;
             report.frame_parse.path = vsat::DecodePathType::DVBS2BasebandFrame;
+            report.frame_parse.fields.push_back({"matype1_stream_format", "TS", 0.86});
+            report.frame_parse.fields.push_back({"mpeg_table_name", "NIT_actual", 0.84});
+            report.frame_parse.fields.push_back({"nit_network_id", "42", 0.78});
+            report.frame_parse.fields.push_back({"nit_network_name", "OPERATIONS", 0.76});
+            report.frame_parse.fields.push_back({"nit_network_descriptors_length", "6", 0.72});
+            report.frame_parse.fields.push_back({"nit_transport_stream_id_0", "1", 0.72});
+            report.frame_parse.fields.push_back({"deep_decode_stage", "mpeg_nit_section_parsed", 0.84});
+            report.frame_parse.fields.push_back({"deep_decode_scope", "mpeg_ts_network_information", 0.80});
+            report.frame_parse.fields.push_back({"deep_decode_contract", "mpeg_ts_network_router_ready", 0.78});
+            report.frame_parse.fields.push_back({"l4_contract_ready", "yes", 0.84});
+            report.sorted = sorter.classify(report);
+
+            const auto final_decode = final_decoder.decode(report);
+            if (!final_decode.success ||
+                !final_decode.terminal ||
+                final_decode.route_key != "NIT_OPERATIONS" ||
+                final_field_value(final_decode, "nit_network_name") != "OPERATIONS" ||
+                final_field_value(final_decode, "final_terminal_reason") != "dvb_network_information_ready") {
+                std::cerr << "Smoke test failed: final decoder did not materialize DVB NIT deep result.\n";
+                return 1;
+            }
+        }
+
+        {
+            vsat::TargetReport report;
+            report.classification.type = vsat::ModulationType::QPSK;
+            report.classification.confidence = 0.82;
+            report.demodulation.quality_score = 0.78;
+            report.protocol.family = vsat::ProtocolFamily::DVBS2;
+            report.frame_parse.success = true;
+            report.frame_parse.path = vsat::DecodePathType::DVBS2BasebandFrame;
             report.frame_parse.fields.push_back({"matype1_stream_format", "generic_packetized", 0.84});
             report.frame_parse.fields.push_back({"gse_packet_state", "complete_pdu_candidate", 0.80});
             report.frame_parse.fields.push_back({"gse_protocol_type_hex", "0x0800", 0.78});
@@ -2959,6 +3260,9 @@ int main() {
             report.frame_parse.fields.push_back({"gse_start_flag", "yes", 0.74});
             report.frame_parse.fields.push_back({"gse_end_flag", "yes", 0.74});
             report.frame_parse.fields.push_back({"gse_length_field", "512", 0.72});
+            report.frame_parse.fields.push_back({"gse_label_type_name", "SixByte_Label", 0.70});
+            report.frame_parse.fields.push_back({"gse_payload_offset_bits", "256", 0.66});
+            report.frame_parse.fields.push_back({"gse_payload_preview_hex", "0x00000000", 0.64});
             report.frame_parse.fields.push_back({"payload_preview_hex", "0xABCD1234", 0.70});
             report.frame_parse.fields.push_back({"deep_decode_stage", "gse_header_fragment_parsed", 0.84});
             report.frame_parse.fields.push_back({"deep_decode_scope", "bbframe_gse_payload", 0.80});
@@ -2975,6 +3279,9 @@ int main() {
                 final_field_value(final_decode, "gse_start_flag") != "yes" ||
                 final_field_value(final_decode, "gse_end_flag") != "yes" ||
                 final_field_value(final_decode, "gse_length_field") != "512" ||
+                final_field_value(final_decode, "gse_label_type_name") != "SixByte_Label" ||
+                final_field_value(final_decode, "gse_payload_offset_bits") != "256" ||
+                final_field_value(final_decode, "gse_payload_preview_hex") != "0x00000000" ||
                 final_field_value(final_decode, "payload_preview_hex") != "0xABCD1234") {
                 std::cerr << "Smoke test failed: final decoder did not materialize DVB GSE deep result.\n";
                 return 1;
@@ -3007,6 +3314,12 @@ int main() {
             report.frame_parse.fields.push_back({"gps_ephemeris_block", "subframe2_orbit_parameters", 0.70});
             report.frame_parse.fields.push_back({"gps_ephemeris_fragment_hex", "0x1111222233334444", 0.68});
             report.frame_parse.fields.push_back({"gps_toe_candidate_s", "345600", 0.66});
+            report.frame_parse.fields.push_back({"gps_toe_s", "345600.000", 0.66});
+            report.frame_parse.fields.push_back({"gps_delta_n_rad_s", "0.000000123456789", 0.64});
+            report.frame_parse.fields.push_back({"gps_mean_anomaly_rad", "1.234567890123", 0.64});
+            report.frame_parse.fields.push_back({"gps_eccentricity", "0.010500000000", 0.62});
+            report.frame_parse.fields.push_back({"gps_sqrt_a_sqrtm", "5153.639490", 0.62});
+            report.frame_parse.fields.push_back({"gps_semi_major_axis_m", "26561612.084", 0.60});
             report.frame_parse.fields.push_back({"gps_lnav_subframe_payload_hex", "0xCAFEBABE", 0.70});
             report.frame_parse.fields.push_back({"nav_word_alignment_state", "gps_word_aligned", 0.70});
             report.frame_parse.fields.push_back({"navigation_bit_window_hex", "0x1A2B3C4D", 0.70});
@@ -3033,11 +3346,287 @@ int main() {
                 final_field_value(final_decode, "gps_lnav_word10_hex") != "0x001122" ||
                 final_field_value(final_decode, "gps_ephemeris_block") != "subframe2_orbit_parameters" ||
                 final_field_value(final_decode, "gps_toe_candidate_s") != "345600" ||
+                final_field_value(final_decode, "gps_toe_s") != "345600.000" ||
+                final_field_value(final_decode, "gps_delta_n_rad_s") != "0.000000123456789" ||
+                final_field_value(final_decode, "gps_mean_anomaly_rad") != "1.234567890123" ||
+                final_field_value(final_decode, "gps_eccentricity") != "0.010500000000" ||
+                final_field_value(final_decode, "gps_sqrt_a_sqrtm") != "5153.639490" ||
                 final_field_value(final_decode, "gps_lnav_subframe_payload_hex") != "0xCAFEBABE" ||
                 final_field_value(final_decode, "nav_word_alignment_state") != "gps_word_aligned" ||
                 final_field_value(final_decode, "navigation_bit_window_hex") != "0x1A2B3C4D" ||
                 final_field_value(final_decode, "final_terminal_reason") != "gnss_observables_handoff_ready") {
                 std::cerr << "Smoke test failed: final decoder did not materialize GNSS deep result.\n";
+                return 1;
+            }
+        }
+
+        {
+            constexpr double kSpeedOfLight = 299792458.0;
+            const double tow_s = 100000.0;
+            const std::array<double, 3> receiver_ecef = {1115195.0, -4842953.0, 3985350.0};
+            const TestGpsOrbit orbits[] = {
+                {"G01", tow_s, tow_s, 5153.63949069, 0.15, 0.20, 0.9599310886, 0.00, 0.0},
+                {"G03", tow_s, tow_s, 5153.63949069, 1.45, 1.20, 0.9599310886, 0.00, 0.0},
+                {"G08", tow_s, tow_s, 5153.63949069, 2.65, 2.35, 0.9599310886, 0.00, 0.0},
+                {"G19", tow_s, tow_s, 5153.63949069, 4.05, 3.55, 0.9599310886, 0.00, 0.0},
+            };
+
+            std::vector<vsat::TargetReport> gnss_reports;
+            for (const auto& orbit : orbits) {
+                auto sat_pos = test_gps_position(orbit, tow_s);
+                double pseudorange_m = std::sqrt(
+                    std::pow(receiver_ecef[0] - sat_pos[0], 2.0) +
+                    std::pow(receiver_ecef[1] - sat_pos[1], 2.0) +
+                    std::pow(receiver_ecef[2] - sat_pos[2], 2.0));
+                const double transmit_time_s = tow_s - pseudorange_m / kSpeedOfLight;
+                sat_pos = test_gps_position(orbit, transmit_time_s);
+                const auto sat_vel = test_gps_velocity(orbit, transmit_time_s);
+                pseudorange_m = std::sqrt(
+                    std::pow(receiver_ecef[0] - sat_pos[0], 2.0) +
+                    std::pow(receiver_ecef[1] - sat_pos[1], 2.0) +
+                    std::pow(receiver_ecef[2] - sat_pos[2], 2.0));
+                const std::array<double, 3> los = {
+                    (receiver_ecef[0] - sat_pos[0]) / pseudorange_m,
+                    (receiver_ecef[1] - sat_pos[1]) / pseudorange_m,
+                    (receiver_ecef[2] - sat_pos[2]) / pseudorange_m,
+                };
+                const double range_rate_mps =
+                    -(los[0] * sat_vel[0] + los[1] * sat_vel[1] + los[2] * sat_vel[2]);
+
+                for (int subframe_id = 1; subframe_id <= 3; ++subframe_id) {
+                    vsat::TargetReport report;
+                    report.classification.type = vsat::ModulationType::BPSK;
+                    report.classification.confidence = 0.82;
+                    report.demodulation.quality_score = 0.80;
+                    report.protocol.family = vsat::ProtocolFamily::NavigationSpreadSpectrum;
+                    report.frame_parse.success = true;
+                    report.frame_parse.path = vsat::DecodePathType::NavigationSpreadAcquisition;
+                    append_frame_field(report, "constellation_hint", "GPS_L1_CA", 0.90);
+                    append_frame_field(report, "top_prn_candidate", orbit.prn, 0.90);
+                    append_frame_field(report, "gps_lnav_preamble_valid", "yes", 0.88);
+                    append_frame_field(report, "gps_lnav_time_of_week_s", format_test_decimal(tow_s, 3), 0.86);
+                    append_frame_field(report, "coarse_pseudorange_m", format_test_decimal(pseudorange_m, 3), 0.84);
+                    append_frame_field(report, "carrier_range_rate_mps", format_test_decimal(range_rate_mps, 3), 0.82);
+                    append_frame_field(report, "gps_lnav_subframe_id", std::to_string(subframe_id), 0.84);
+                    append_frame_field(
+                        report,
+                        "gps_lnav_subframe_name",
+                        subframe_id == 1 ? "Clock_and_SV_Health" : (subframe_id == 2 ? "Ephemeris_1" : "Ephemeris_2"),
+                        0.82);
+                    append_frame_field(report, "gps_week_number", "2300", 0.78);
+                    append_frame_field(report, "gps_ura_index", "0", 0.74);
+                    append_frame_field(report, "gps_sv_health", "0", 0.74);
+                    if (subframe_id == 1) {
+                        append_frame_field(report, "gps_toc_s", format_test_decimal(orbit.toc_s, 3), 0.82);
+                        append_frame_field(report, "gps_tgd_s", "0.000000000000", 0.80);
+                        append_frame_field(report, "gps_clock_bias_s", "0.000000000000", 0.80);
+                        append_frame_field(report, "gps_clock_drift_sps", "0.000000000000000", 0.78);
+                        append_frame_field(report, "gps_clock_drift_rate_sps2", "0.000000000000000", 0.76);
+                        append_frame_field(report, "gps_iodc", "77", 0.74);
+                    } else if (subframe_id == 2) {
+                        append_frame_field(report, "gps_crs_m", "0.000", 0.78);
+                        append_frame_field(report, "gps_delta_n_rad_s", "0.000000000000000", 0.76);
+                        append_frame_field(report, "gps_mean_anomaly_rad", format_test_decimal(orbit.mean_anomaly_rad, 12), 0.80);
+                        append_frame_field(report, "gps_cuc_rad", "0.000000000000000", 0.74);
+                        append_frame_field(report, "gps_eccentricity", "0.000000000000", 0.78);
+                        append_frame_field(report, "gps_cus_rad", "0.000000000000000", 0.74);
+                        append_frame_field(report, "gps_sqrt_a_sqrtm", format_test_decimal(orbit.sqrt_a_sqrtm, 8), 0.80);
+                        append_frame_field(report, "gps_semi_major_axis_m", format_test_decimal(orbit.sqrt_a_sqrtm * orbit.sqrt_a_sqrtm, 3), 0.78);
+                        append_frame_field(report, "gps_toe_s", format_test_decimal(orbit.toe_s, 3), 0.80);
+                        append_frame_field(report, "gps_iode_candidate", "77", 0.74);
+                    } else {
+                        append_frame_field(report, "gps_cic_rad", "0.000000000000000", 0.74);
+                        append_frame_field(report, "gps_omega0_rad", format_test_decimal(orbit.omega0_rad, 12), 0.80);
+                        append_frame_field(report, "gps_cis_rad", "0.000000000000000", 0.74);
+                        append_frame_field(report, "gps_i0_rad", format_test_decimal(orbit.i0_rad, 12), 0.78);
+                        append_frame_field(report, "gps_crc_m", "0.000", 0.74);
+                        append_frame_field(report, "gps_omega_rad", format_test_decimal(orbit.omega_rad, 12), 0.78);
+                        append_frame_field(report, "gps_omega_dot_rad_s", "0.000000000000000", 0.74);
+                        append_frame_field(report, "gps_idot_rad_s", "0.000000000000000", 0.72);
+                    }
+                    gnss_reports.push_back(report);
+                }
+            }
+
+            vsat::GNSSNavigationSolver gnss_solver;
+            gnss_solver.solve(gnss_reports);
+
+            vsat::ResultSorter gnss_sorter;
+            vsat::FinalDecoder gnss_final_decoder;
+            bool pvt_found = false;
+            for (auto& report : gnss_reports) {
+                report.sorted = gnss_sorter.classify(report);
+                report.final_decode = gnss_final_decoder.decode(report);
+                if (final_field_value(report.final_decode, "gnss_pvt_valid") == "yes") {
+                    pvt_found = true;
+                }
+            }
+
+            if (!pvt_found ||
+                frame_field_value(gnss_reports.front().frame_parse, "gps_navigation_message_complete") != "yes" ||
+                frame_field_value(gnss_reports.front().frame_parse, "gps_ephemeris_ready") != "yes" ||
+                frame_field_value(gnss_reports.front().frame_parse, "navigation_solution_stage") != "pvt_solved" ||
+                frame_field_value(gnss_reports.front().frame_parse, "gnss_pvt_used_satellites") != "4" ||
+                final_field_value(gnss_reports.front().final_decode, "gnss_pvt_valid") != "yes" ||
+                gnss_reports.front().final_decode.result_type != "GNSS_PVT" ||
+                final_field_value(gnss_reports.front().final_decode, "final_terminal_reason") != "gnss_pvt_solution_ready") {
+                std::cerr << "Smoke test failed: GNSS navigation solver did not promote complete GPS LNAV reports to PVT.\n";
+                return 1;
+            }
+
+            const double solved_x = std::stod(frame_field_value(gnss_reports.front().frame_parse, "gnss_receiver_ecef_x_m"));
+            const double solved_y = std::stod(frame_field_value(gnss_reports.front().frame_parse, "gnss_receiver_ecef_y_m"));
+            const double solved_z = std::stod(frame_field_value(gnss_reports.front().frame_parse, "gnss_receiver_ecef_z_m"));
+            if (std::abs(solved_x - receiver_ecef[0]) > 5000.0 ||
+                std::abs(solved_y - receiver_ecef[1]) > 5000.0 ||
+                std::abs(solved_z - receiver_ecef[2]) > 5000.0) {
+                std::cerr << "Smoke test failed: GNSS navigation solver produced an implausible receiver ECEF solution.\n";
+                return 1;
+            }
+        }
+
+        {
+            constexpr double kSpeedOfLight = 299792458.0;
+            const double tow_s = 110000.0;
+            const std::array<double, 3> receiver_ecef = {1115195.0, -4842953.0, 3985350.0};
+            const TestGpsOrbit orbits[] = {
+                {"E11", tow_s, tow_s, 5440.60000000, 0.35, 0.45, 0.9599310886, 0.00, 0.0},
+                {"E24", tow_s, tow_s, 5440.60000000, 1.75, 1.50, 0.9599310886, 0.00, 0.0},
+                {"C08", tow_s, tow_s, 6493.38000000, 2.95, 2.60, 0.9599310886, 0.00, 0.0},
+                {"C19", tow_s, tow_s, 6493.38000000, 4.15, 3.80, 0.9599310886, 0.00, 0.0},
+            };
+            const char* constellations[] = {"Galileo", "Galileo", "BeiDou", "BeiDou"};
+
+            std::vector<vsat::TargetReport> gnss_reports;
+            for (std::size_t idx = 0; idx < std::size(orbits); ++idx) {
+                const auto& orbit = orbits[idx];
+                auto sat_pos = test_gps_position(orbit, tow_s);
+                double pseudorange_m = std::sqrt(
+                    std::pow(receiver_ecef[0] - sat_pos[0], 2.0) +
+                    std::pow(receiver_ecef[1] - sat_pos[1], 2.0) +
+                    std::pow(receiver_ecef[2] - sat_pos[2], 2.0));
+                const double transmit_time_s = tow_s - pseudorange_m / kSpeedOfLight;
+                sat_pos = test_gps_position(orbit, transmit_time_s);
+                const auto sat_vel = test_gps_velocity(orbit, transmit_time_s);
+                pseudorange_m = std::sqrt(
+                    std::pow(receiver_ecef[0] - sat_pos[0], 2.0) +
+                    std::pow(receiver_ecef[1] - sat_pos[1], 2.0) +
+                    std::pow(receiver_ecef[2] - sat_pos[2], 2.0));
+                const std::array<double, 3> los = {
+                    (receiver_ecef[0] - sat_pos[0]) / pseudorange_m,
+                    (receiver_ecef[1] - sat_pos[1]) / pseudorange_m,
+                    (receiver_ecef[2] - sat_pos[2]) / pseudorange_m,
+                };
+                const double range_rate_mps =
+                    -(los[0] * sat_vel[0] + los[1] * sat_vel[1] + los[2] * sat_vel[2]);
+
+                vsat::TargetReport report;
+                report.classification.type = vsat::ModulationType::BPSK;
+                report.classification.confidence = 0.82;
+                report.demodulation.quality_score = 0.80;
+                report.protocol.family = vsat::ProtocolFamily::NavigationSpreadSpectrum;
+                report.frame_parse.success = true;
+                report.frame_parse.path = vsat::DecodePathType::NavigationSpreadAcquisition;
+                append_frame_field(report, "constellation_hint", constellations[idx], 0.90);
+                append_frame_field(report, "gnss_constellation", constellations[idx], 0.90);
+                append_frame_field(report, "top_prn_candidate", orbit.prn, 0.90);
+                append_frame_field(report, "gnss_time_of_week_s", format_test_decimal(tow_s, 3), 0.86);
+                append_frame_field(report, "coarse_pseudorange_m", format_test_decimal(pseudorange_m, 3), 0.84);
+                append_frame_field(report, "carrier_range_rate_mps", format_test_decimal(range_rate_mps, 3), 0.82);
+                append_generic_kepler_ephemeris(report, orbit);
+                gnss_reports.push_back(report);
+            }
+
+            vsat::GNSSNavigationSolver gnss_solver;
+            gnss_solver.solve(gnss_reports);
+            vsat::ResultSorter gnss_sorter;
+            vsat::FinalDecoder gnss_final_decoder;
+            for (auto& report : gnss_reports) {
+                report.sorted = gnss_sorter.classify(report);
+                report.final_decode = gnss_final_decoder.decode(report);
+            }
+
+            if (final_field_value(gnss_reports.front().final_decode, "gnss_pvt_valid") != "yes" ||
+                gnss_reports.front().final_decode.result_type != "GNSS_PVT" ||
+                final_field_value(gnss_reports.front().final_decode, "gnss_constellation") != "Galileo" ||
+                final_field_value(gnss_reports[2].final_decode, "gnss_constellation") != "BeiDou" ||
+                final_field_value(gnss_reports.front().final_decode, "gnss_orbit_model") != "kepler_broadcast") {
+                std::cerr << "Smoke test failed: Galileo/BeiDou reports did not enter the unified GNSS PVT solver.\n";
+                return 1;
+            }
+        }
+
+        {
+            const double tow_s = 120000.0;
+            const std::array<double, 3> receiver_ecef = {1115195.0, -4842953.0, 3985350.0};
+            const TestGpsOrbit orbits[] = {
+                {"R03", tow_s, tow_s, 5153.63949069, 0.55, 0.30, 0.9599310886, 0.00, 0.0},
+                {"R07", tow_s, tow_s, 5153.63949069, 1.95, 1.35, 0.9599310886, 0.00, 0.0},
+                {"R12", tow_s, tow_s, 5153.63949069, 3.25, 2.55, 0.9599310886, 0.00, 0.0},
+                {"R21", tow_s, tow_s, 5153.63949069, 4.55, 3.75, 0.9599310886, 0.00, 0.0},
+            };
+
+            std::vector<vsat::TargetReport> glonass_reports;
+            for (const auto& orbit : orbits) {
+                const auto sat_pos = test_gps_position(orbit, tow_s);
+                const auto sat_vel = test_gps_velocity(orbit, tow_s);
+                const double pseudorange_m = std::sqrt(
+                    std::pow(receiver_ecef[0] - sat_pos[0], 2.0) +
+                    std::pow(receiver_ecef[1] - sat_pos[1], 2.0) +
+                    std::pow(receiver_ecef[2] - sat_pos[2], 2.0));
+                const std::array<double, 3> los = {
+                    (receiver_ecef[0] - sat_pos[0]) / pseudorange_m,
+                    (receiver_ecef[1] - sat_pos[1]) / pseudorange_m,
+                    (receiver_ecef[2] - sat_pos[2]) / pseudorange_m,
+                };
+                const double range_rate_mps =
+                    -(los[0] * sat_vel[0] + los[1] * sat_vel[1] + los[2] * sat_vel[2]);
+
+                vsat::TargetReport report;
+                report.classification.type = vsat::ModulationType::BPSK;
+                report.classification.confidence = 0.82;
+                report.demodulation.quality_score = 0.80;
+                report.protocol.family = vsat::ProtocolFamily::NavigationSpreadSpectrum;
+                report.frame_parse.success = true;
+                report.frame_parse.path = vsat::DecodePathType::NavigationSpreadAcquisition;
+                append_frame_field(report, "constellation_hint", "GLONASS", 0.90);
+                append_frame_field(report, "gnss_constellation", "GLONASS", 0.90);
+                append_frame_field(report, "top_prn_candidate", orbit.prn, 0.90);
+                append_frame_field(report, "gnss_orbit_model", "state_vector", 0.88);
+                append_frame_field(report, "gnss_time_of_week_s", format_test_decimal(tow_s, 3), 0.86);
+                append_frame_field(report, "coarse_pseudorange_m", format_test_decimal(pseudorange_m, 3), 0.84);
+                append_frame_field(report, "carrier_range_rate_mps", format_test_decimal(range_rate_mps, 3), 0.82);
+                append_frame_field(report, "gnss_navigation_message_complete", "yes", 0.86);
+                append_frame_field(report, "gnss_ephemeris_epoch_s", format_test_decimal(tow_s, 3), 0.84);
+                append_frame_field(report, "gnss_position_ecef_x_m", format_test_decimal(sat_pos[0], 3), 0.84);
+                append_frame_field(report, "gnss_position_ecef_y_m", format_test_decimal(sat_pos[1], 3), 0.84);
+                append_frame_field(report, "gnss_position_ecef_z_m", format_test_decimal(sat_pos[2], 3), 0.84);
+                append_frame_field(report, "gnss_velocity_ecef_x_mps", format_test_decimal(sat_vel[0], 3), 0.82);
+                append_frame_field(report, "gnss_velocity_ecef_y_mps", format_test_decimal(sat_vel[1], 3), 0.82);
+                append_frame_field(report, "gnss_velocity_ecef_z_mps", format_test_decimal(sat_vel[2], 3), 0.82);
+                append_frame_field(report, "gnss_acceleration_ecef_x_mps2", "0.000", 0.70);
+                append_frame_field(report, "gnss_acceleration_ecef_y_mps2", "0.000", 0.70);
+                append_frame_field(report, "gnss_acceleration_ecef_z_mps2", "0.000", 0.70);
+                append_frame_field(report, "gnss_clock_bias_s", "0.000000000000", 0.80);
+                append_frame_field(report, "gnss_clock_drift_sps", "0.000000000000000", 0.78);
+                glonass_reports.push_back(report);
+            }
+
+            vsat::GNSSNavigationSolver gnss_solver;
+            gnss_solver.solve(glonass_reports);
+            vsat::ResultSorter gnss_sorter;
+            vsat::FinalDecoder gnss_final_decoder;
+            for (auto& report : glonass_reports) {
+                report.sorted = gnss_sorter.classify(report);
+                report.final_decode = gnss_final_decoder.decode(report);
+            }
+
+            if (final_field_value(glonass_reports.front().final_decode, "gnss_pvt_valid") != "yes" ||
+                glonass_reports.front().final_decode.result_type != "GNSS_PVT" ||
+                final_field_value(glonass_reports.front().final_decode, "gnss_constellation") != "GLONASS" ||
+                final_field_value(glonass_reports.front().final_decode, "gnss_orbit_model") != "state_vector" ||
+                !has_final_field(glonass_reports.front().final_decode, "gnss_satellite_position_ecef_x_m")) {
+                std::cerr << "Smoke test failed: GLONASS state-vector reports did not enter the unified GNSS PVT solver.\n";
                 return 1;
             }
         }
@@ -3076,6 +3665,41 @@ int main() {
 
         {
             vsat::TargetReport report;
+            report.classification.type = vsat::ModulationType::QPSK;
+            report.classification.confidence = 0.82;
+            report.demodulation.quality_score = 0.80;
+            report.protocol.family = vsat::ProtocolFamily::GenericSatcom;
+            report.frame_parse.success = true;
+            report.frame_parse.path = vsat::DecodePathType::AISGMSK;
+            report.frame_parse.fields.push_back({"message_type", "21", 0.90});
+            report.frame_parse.fields.push_back({"mmsi", "993001234", 0.88});
+            report.frame_parse.fields.push_back({"aton_type_hint", "Beacon_Safe_Water", 0.82});
+            report.frame_parse.fields.push_back({"aton_name", "SAFE WATER", 0.82});
+            report.frame_parse.fields.push_back({"aton_name_extension", "EAST", 0.78});
+            report.frame_parse.fields.push_back({"aton_name_full", "SAFE WATER EAST", 0.84});
+            report.frame_parse.fields.push_back({"virtual_aid_state", "virtual_aid", 0.78});
+            report.frame_parse.fields.push_back({"off_position_indicator", "no", 0.76});
+            report.frame_parse.fields.push_back({"station_type", "AidToNavigation", 0.82});
+            report.frame_parse.fields.push_back({"deep_decode_stage", "ais_aton_report_parsed", 0.84});
+            report.frame_parse.fields.push_back({"deep_decode_scope", "ais_aid_to_navigation_message", 0.80});
+            report.frame_parse.fields.push_back({"deep_decode_contract", "ais_aton_registry_ready", 0.78});
+            report.frame_parse.fields.push_back({"l4_contract_ready", "yes", 0.84});
+            report.sorted = sorter.classify(report);
+
+            const auto final_decode = final_decoder.decode(report);
+            if (!final_decode.success ||
+                !final_decode.terminal ||
+                final_decode.route_key != "ATON_SAFE WATER EAST" ||
+                final_field_value(final_decode, "aton_name_full") != "SAFE WATER EAST" ||
+                final_field_value(final_decode, "virtual_aid_state") != "virtual_aid" ||
+                final_field_value(final_decode, "final_terminal_reason") != "ais_aton_registry_ready") {
+                std::cerr << "Smoke test failed: final decoder did not materialize AIS type-21 Aid-to-Navigation result.\n";
+                return 1;
+            }
+        }
+
+        {
+            vsat::TargetReport report;
             report.classification.type = vsat::ModulationType::BPSK;
             report.classification.confidence = 0.81;
             report.demodulation.quality_score = 0.79;
@@ -3090,10 +3714,13 @@ int main() {
             report.frame_parse.fields.push_back({"beacon_word_pair_signature", "0xFEED", 0.72});
             report.frame_parse.fields.push_back({"beacon_format_flag", "1", 0.70});
             report.frame_parse.fields.push_back({"beacon_format_name", "long_message_protocol", 0.70});
+            report.frame_parse.fields.push_back({"beacon_message_length_class", "long_message", 0.68});
             report.frame_parse.fields.push_back({"beacon_country_code_candidate", "291", 0.68});
             report.frame_parse.fields.push_back({"beacon_country_code_hex", "0x123", 0.68});
             report.frame_parse.fields.push_back({"beacon_protocol_code_candidate", "5", 0.66});
             report.frame_parse.fields.push_back({"beacon_protocol_code_hex", "0x5", 0.66});
+            report.frame_parse.fields.push_back({"beacon_serial_fragment_hex", "0x1122", 0.66});
+            report.frame_parse.fields.push_back({"beacon_registry_key", "COSPAS_FMT1_MID291_PROTO5_SER4386", 0.68});
             report.frame_parse.fields.push_back({"beacon_identity_status", "long_identity_fragment_visible", 0.68});
             report.frame_parse.fields.push_back({"burst_word1_hex", "0xC3E1", 0.74});
             report.frame_parse.fields.push_back({"burst_tail_fragment_hex", "0x33CC", 0.72});
@@ -3114,8 +3741,11 @@ int main() {
                 final_field_value(final_decode, "beacon_identity_fragment_15hex") != "0xA5C3E19F112233" ||
                 final_field_value(final_decode, "beacon_word_pair_signature") != "0xFEED" ||
                 final_field_value(final_decode, "beacon_format_name") != "long_message_protocol" ||
+                final_field_value(final_decode, "beacon_message_length_class") != "long_message" ||
                 final_field_value(final_decode, "beacon_country_code_hex") != "0x123" ||
                 final_field_value(final_decode, "beacon_protocol_code_hex") != "0x5" ||
+                final_field_value(final_decode, "beacon_serial_fragment_hex") != "0x1122" ||
+                final_field_value(final_decode, "beacon_registry_key") != "COSPAS_FMT1_MID291_PROTO5_SER4386" ||
                 final_field_value(final_decode, "beacon_identity_status") != "long_identity_fragment_visible" ||
                 final_field_value(final_decode, "burst_tail_fragment_hex") != "0x33CC" ||
                 final_field_value(final_decode, "burst_fragment_hex") != "0xA5C3E19F11223344" ||

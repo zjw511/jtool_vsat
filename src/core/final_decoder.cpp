@@ -144,6 +144,12 @@ std::string route_key_for_path(const TargetReport& report) {
     switch (report.frame_parse.path) {
     case DecodePathType::AISGMSK: {
         const std::string message_type = merged_field_value(report, "message_type");
+        const std::string aton_name = !merged_field_value(report, "aton_name_full").empty()
+                                          ? merged_field_value(report, "aton_name_full")
+                                          : merged_field_value(report, "aton_name");
+        if (message_type == "21" && !aton_name.empty()) {
+            return "ATON_" + aton_name;
+        }
         const std::string static_part = merged_field_value(report, "static_report_part");
         const std::string vessel_name = merged_field_value(report, "vessel_name");
         if (message_type == "24" && !static_part.empty() && !vessel_name.empty()) {
@@ -177,6 +183,10 @@ std::string route_key_for_path(const TargetReport& report) {
         return default_route_key(report);
     }
     case DecodePathType::DVBS2BasebandFrame: {
+        const std::string nit_network_name = merged_field_value(report, "nit_network_name");
+        if (!nit_network_name.empty()) {
+            return "NIT_" + nit_network_name;
+        }
         const std::string sdt_service = merged_field_value(report, "sdt_service_id_0");
         const std::string sdt_service_name = merged_field_value(report, "sdt_service_name_0");
         const std::string sdt_tsid = merged_field_value(report, "sdt_transport_stream_id");
@@ -234,6 +244,10 @@ std::string route_key_for_path(const TargetReport& report) {
         if (!beacon15.empty()) {
             return "COSPAS15_" + beacon15;
         }
+        const std::string registry_key = merged_field_value(report, "beacon_registry_key");
+        if (!registry_key.empty()) {
+            return registry_key;
+        }
         const std::string marker = merged_field_value(report, "sync_marker_pattern");
         const std::string word0 = merged_field_value(report, "burst_word0_hex");
         const std::string word1 = merged_field_value(report, "burst_word1_hex");
@@ -287,8 +301,8 @@ std::string route_key_for_path(const TargetReport& report) {
     }
 }
 
-std::string result_type_for_path(DecodePathType path) {
-    switch (path) {
+std::string result_type_for_path(const TargetReport& report) {
+    switch (report.frame_parse.path) {
     case DecodePathType::AISGMSK:
         return "AIS_Message";
     case DecodePathType::COSPASSARSATBurst:
@@ -304,6 +318,13 @@ std::string result_type_for_path(DecodePathType path) {
     case DecodePathType::OFDMBroadbandGrid:
         return "OFDM_Signaling";
     case DecodePathType::NavigationSpreadAcquisition:
+        if (truthy_flag(merged_field_value(report, "gnss_pvt_valid"))) {
+            return "GNSS_PVT";
+        }
+        if (truthy_flag(merged_field_value(report, "gps_navigation_message_complete")) ||
+            truthy_flag(merged_field_value(report, "gps_ephemeris_ready"))) {
+            return "GNSS_NavigationMessage";
+        }
         return "GNSS_Observables";
     case DecodePathType::AnalogNarrowbandMonitor:
         return "Analog_Monitor";
@@ -312,8 +333,8 @@ std::string result_type_for_path(DecodePathType path) {
     }
 }
 
-std::string default_contract_for_path(DecodePathType path) {
-    switch (path) {
+std::string default_contract_for_path(const TargetReport& report) {
+    switch (report.frame_parse.path) {
     case DecodePathType::AISGMSK:
         return "ais_message_router_ready";
     case DecodePathType::COSPASSARSATBurst:
@@ -325,6 +346,13 @@ std::string default_contract_for_path(DecodePathType path) {
     case DecodePathType::TTandCBurst:
         return "ttc_service_router_ready";
     case DecodePathType::NavigationSpreadAcquisition:
+        if (truthy_flag(merged_field_value(report, "gnss_pvt_valid"))) {
+            return "gnss_pvt_fix_ready";
+        }
+        if (truthy_flag(merged_field_value(report, "gps_navigation_message_complete")) ||
+            truthy_flag(merged_field_value(report, "gps_ephemeris_ready"))) {
+            return "gnss_satellite_state_ready";
+        }
         return "gnss_tracking_loop_refine_handoff";
     default:
         return "";
@@ -379,6 +407,11 @@ bool terminal_ready_for_path(const TargetReport& report, bool base_ready) {
                (usable_field_value(report, "burst_word0_hex") ||
                 usable_field_value(report, "beacon_identity_fragment_hex"));
     case DecodePathType::NavigationSpreadAcquisition:
+        if (truthy_flag(merged_field_value(report, "gnss_pvt_valid")) ||
+            truthy_flag(merged_field_value(report, "gps_navigation_message_complete")) ||
+            truthy_flag(merged_field_value(report, "gps_ephemeris_ready"))) {
+            return true;
+        }
         return truthy_flag(merged_field_value(report, "tracking_ready")) ||
                truthy_flag(merged_field_value(report, "coarse_capture_ready")) ||
                contains_token_ci(merged_field_value(report, "measurement_products_ready"), "ready") ||
@@ -394,6 +427,12 @@ std::string terminal_reason_for_path(const TargetReport& report, bool terminal_r
     }
     switch (report.frame_parse.path) {
     case DecodePathType::AISGMSK:
+        if (contains_token_ci(merged_field_value(report, "deep_decode_stage"), "aton")) {
+            return "ais_aton_registry_ready";
+        }
+        if (contains_token_ci(merged_field_value(report, "deep_decode_stage"), "long_range")) {
+            return "ais_long_range_navigation_ready";
+        }
         if (contains_token_ci(merged_field_value(report, "deep_decode_stage"), "classb")) {
             return "ais_classb_message_semantics_ready";
         }
@@ -428,6 +467,13 @@ std::string terminal_reason_for_path(const TargetReport& report, bool terminal_r
         }
         return "cospas_burst_fragment_semantics_ready";
     case DecodePathType::NavigationSpreadAcquisition:
+        if (truthy_flag(merged_field_value(report, "gnss_pvt_valid"))) {
+            return "gnss_pvt_solution_ready";
+        }
+        if (truthy_flag(merged_field_value(report, "gps_navigation_message_complete")) ||
+            truthy_flag(merged_field_value(report, "gps_ephemeris_ready"))) {
+            return "gnss_navigation_message_and_ephemeris_ready";
+        }
         if (truthy_flag(merged_field_value(report, "gps_lnav_preamble_valid")) &&
             usable_field_value(report, "gps_lnav_subframe_id")) {
             return "gnss_lnav_word_handoff_ready";
@@ -446,6 +492,7 @@ void append_path_specific_fields(FinalDecodeResult& result, const TargetReport& 
         append_selected_field(result, report.frame_parse.fields, report, "message_profile", 0.82);
         append_selected_field(result, report.frame_parse.fields, report, "mmsi", 0.82);
         append_selected_field(result, report.frame_parse.fields, report, "navigation_status_hint", 0.78);
+        append_selected_field(result, report.frame_parse.fields, report, "position_accuracy", 0.76);
         append_selected_field(result, report.frame_parse.fields, report, "position_status", 0.78);
         append_selected_field(result, report.frame_parse.fields, report, "longitude_deg", 0.76);
         append_selected_field(result, report.frame_parse.fields, report, "latitude_deg", 0.76);
@@ -461,12 +508,25 @@ void append_path_specific_fields(FinalDecodeResult& result, const TargetReport& 
         append_selected_field(result, report.frame_parse.fields, report, "ship_type_code", 0.74);
         append_selected_field(result, report.frame_parse.fields, report, "dimension_to_bow_m", 0.72);
         append_selected_field(result, report.frame_parse.fields, report, "dimension_to_stern_m", 0.72);
+        append_selected_field(result, report.frame_parse.fields, report, "aton_type_hint", 0.74);
+        append_selected_field(result, report.frame_parse.fields, report, "aton_name", 0.78);
+        append_selected_field(result, report.frame_parse.fields, report, "aton_name_extension", 0.72);
+        append_selected_field(result, report.frame_parse.fields, report, "aton_name_full", 0.78);
+        append_selected_field(result, report.frame_parse.fields, report, "aton_dimension_length_m", 0.70);
+        append_selected_field(result, report.frame_parse.fields, report, "aton_dimension_width_m", 0.68);
         append_selected_field(result, report.frame_parse.fields, report, "epfd_type_hint", 0.72);
         append_selected_field(result, report.frame_parse.fields, report, "ship_type_hint", 0.76);
         append_selected_field(result, report.frame_parse.fields, report, "draught_m", 0.74);
         append_selected_field(result, report.frame_parse.fields, report, "destination", 0.78);
         append_selected_field(result, report.frame_parse.fields, report, "station_type", 0.74);
+        append_selected_field(result, report.frame_parse.fields, report, "utc_second", 0.68);
+        append_selected_field(result, report.frame_parse.fields, report, "off_position_indicator", 0.70);
+        append_selected_field(result, report.frame_parse.fields, report, "virtual_aid_flag", 0.70);
+        append_selected_field(result, report.frame_parse.fields, report, "virtual_aid_state", 0.68);
         append_selected_field(result, report.frame_parse.fields, report, "assigned_mode_flag", 0.72);
+        append_selected_field(result, report.frame_parse.fields, report, "raim_flag", 0.70);
+        append_selected_field(result, report.frame_parse.fields, report, "gnss_status_flag", 0.68);
+        append_selected_field(result, report.frame_parse.fields, report, "gnss_status_hint", 0.66);
         append_selected_field(result, report.frame_parse.fields, report, "data_terminal_ready", 0.70);
         append_selected_field(result, report.frame_parse.fields, report, "message_body_preview_hex", 0.70);
         break;
@@ -484,8 +544,12 @@ void append_path_specific_fields(FinalDecodeResult& result, const TargetReport& 
         append_selected_field(result, report.frame_parse.fields, report, "aos_vc_frame_count_cycle", 0.70);
         append_selected_field(result, report.frame_parse.fields, report, "aos_signaling_field_hex", 0.72);
         append_selected_field(result, report.frame_parse.fields, report, "aos_idle_channel_flag", 0.70);
+        append_selected_field(result, report.frame_parse.fields, report, "aos_route_key", 0.72);
         append_selected_field(result, report.frame_parse.fields, report, "aos_data_word0_hex", 0.70);
         append_selected_field(result, report.frame_parse.fields, report, "aos_data_word1_hex", 0.68);
+        append_selected_field(result, report.frame_parse.fields, report, "data_field_bits_visible", 0.70);
+        append_selected_field(result, report.frame_parse.fields, report, "data_field_octets_visible", 0.70);
+        append_selected_field(result, report.frame_parse.fields, report, "data_field_preview_hex", 0.72);
         append_selected_field(result, report.frame_parse.fields, report, "first_header_pointer_state", 0.78);
         append_selected_field(result, report.frame_parse.fields, report, "payload_framing_hint", 0.76);
         append_selected_field(result, report.frame_parse.fields, report, "packet_zone_status", 0.78);
@@ -498,6 +562,7 @@ void append_path_specific_fields(FinalDecodeResult& result, const TargetReport& 
         append_selected_field(result, report.frame_parse.fields, report, "packet_apid_type", 0.78);
         append_selected_field(result, report.frame_parse.fields, report, "packet_sequence_state", 0.76);
         append_selected_field(result, report.frame_parse.fields, report, "packet_sequence_count", 0.78);
+        append_selected_field(result, report.frame_parse.fields, report, "packet_sequence_key", 0.74);
         append_selected_field(result, report.frame_parse.fields, report, "packet_length_field", 0.76);
         append_selected_field(result, report.frame_parse.fields, report, "packet_declared_data_octets", 0.74);
         append_selected_field(result, report.frame_parse.fields, report, "packet_total_octets_estimate", 0.74);
@@ -511,6 +576,10 @@ void append_path_specific_fields(FinalDecodeResult& result, const TargetReport& 
         append_selected_field(result, report.frame_parse.fields, report, "packet_header_preview_hex", 0.74);
         append_selected_field(result, report.frame_parse.fields, report, "packet_body_preview_hex", 0.74);
         append_selected_field(result, report.frame_parse.fields, report, "ocf_trailer_preview_hex", 0.70);
+        append_selected_field(result, report.frame_parse.fields, report, "ocf_word_hex", 0.68);
+        append_selected_field(result, report.frame_parse.fields, report, "ocf_control_type", 0.66);
+        append_selected_field(result, report.frame_parse.fields, report, "ocf_vcid_candidate", 0.66);
+        append_selected_field(result, report.frame_parse.fields, report, "ocf_report_payload_hex", 0.64);
         break;
     case DecodePathType::DVBS2BasebandFrame:
         append_selected_field(result, report.frame_parse.fields, report, "bbheader_crc_valid", 0.84);
@@ -528,17 +597,28 @@ void append_path_specific_fields(FinalDecodeResult& result, const TargetReport& 
         append_selected_field(result, report.frame_parse.fields, report, "ts_first_packet_pcr_base", 0.68);
         append_selected_field(result, report.frame_parse.fields, report, "ts_first_packet_pcr_extension", 0.66);
         append_selected_field(result, report.frame_parse.fields, report, "ts_first_packet_pcr_27mhz", 0.66);
+        append_selected_field(result, report.frame_parse.fields, report, "ts_first_packet_payload_preview_hex", 0.70);
+        append_selected_field(result, report.frame_parse.fields, report, "mpeg_table_id", 0.76);
         append_selected_field(result, report.frame_parse.fields, report, "mpeg_table_name", 0.80);
+        append_selected_field(result, report.frame_parse.fields, report, "mpeg_section_length", 0.74);
+        append_selected_field(result, report.frame_parse.fields, report, "mpeg_section_total_bytes", 0.72);
+        append_selected_field(result, report.frame_parse.fields, report, "mpeg_section_visible_bytes", 0.72);
         append_selected_field(result, report.frame_parse.fields, report, "mpeg_section_completion_ratio", 0.74);
+        append_selected_field(result, report.frame_parse.fields, report, "mpeg_section_visibility_status", 0.70);
+        append_selected_field(result, report.frame_parse.fields, report, "mpeg_section_header_hex", 0.70);
         append_selected_field(result, report.frame_parse.fields, report, "pat_transport_stream_id", 0.76);
+        append_selected_field(result, report.frame_parse.fields, report, "pat_version_number", 0.72);
+        append_selected_field(result, report.frame_parse.fields, report, "pat_program_count_estimate", 0.68);
         append_selected_field(result, report.frame_parse.fields, report, "pat_program_number_0", 0.74);
         append_selected_field(result, report.frame_parse.fields, report, "pat_program_map_pid_0", 0.76);
         append_selected_field(result, report.frame_parse.fields, report, "nit_network_id", 0.72);
         append_selected_field(result, report.frame_parse.fields, report, "nit_network_name", 0.68);
+        append_selected_field(result, report.frame_parse.fields, report, "nit_network_descriptors_length", 0.66);
         append_selected_field(result, report.frame_parse.fields, report, "nit_transport_stream_id_0", 0.68);
         append_selected_field(result, report.frame_parse.fields, report, "nit_original_network_id_0", 0.66);
         append_selected_field(result, report.frame_parse.fields, report, "sdt_transport_stream_id", 0.72);
         append_selected_field(result, report.frame_parse.fields, report, "sdt_service_id_0", 0.70);
+        append_selected_field(result, report.frame_parse.fields, report, "sdt_descriptor_tag_0", 0.66);
         append_selected_field(result, report.frame_parse.fields, report, "sdt_service_type_name_0", 0.68);
         append_selected_field(result, report.frame_parse.fields, report, "sdt_service_provider_name_0", 0.66);
         append_selected_field(result, report.frame_parse.fields, report, "sdt_service_name_0", 0.70);
@@ -568,10 +648,13 @@ void append_path_specific_fields(FinalDecodeResult& result, const TargetReport& 
         append_selected_field(result, report.frame_parse.fields, report, "gse_base_header_hex", 0.68);
         append_selected_field(result, report.frame_parse.fields, report, "gse_header_bytes", 0.66);
         append_selected_field(result, report.frame_parse.fields, report, "gse_label_bytes", 0.66);
+        append_selected_field(result, report.frame_parse.fields, report, "gse_label_type_name", 0.66);
         append_selected_field(result, report.frame_parse.fields, report, "gse_label_preview_hex", 0.64);
         append_selected_field(result, report.frame_parse.fields, report, "gse_protocol_type_hex", 0.70);
         append_selected_field(result, report.frame_parse.fields, report, "gse_protocol_type_name", 0.68);
+        append_selected_field(result, report.frame_parse.fields, report, "gse_payload_offset_bits", 0.64);
         append_selected_field(result, report.frame_parse.fields, report, "gse_payload_visible_bytes", 0.64);
+        append_selected_field(result, report.frame_parse.fields, report, "gse_payload_preview_hex", 0.62);
         append_selected_field(result, report.frame_parse.fields, report, "gse_fragment_coverage_ratio", 0.62);
         append_selected_field(result, report.frame_parse.fields, report, "payload_preview_hex", 0.74);
         break;
@@ -597,11 +680,14 @@ void append_path_specific_fields(FinalDecodeResult& result, const TargetReport& 
         append_selected_field(result, report.frame_parse.fields, report, "beacon_word_pair_signature", 0.72);
         append_selected_field(result, report.frame_parse.fields, report, "beacon_format_flag", 0.70);
         append_selected_field(result, report.frame_parse.fields, report, "beacon_format_name", 0.68);
+        append_selected_field(result, report.frame_parse.fields, report, "beacon_message_length_class", 0.66);
         append_selected_field(result, report.frame_parse.fields, report, "beacon_country_code_candidate", 0.70);
         append_selected_field(result, report.frame_parse.fields, report, "beacon_country_code_hex", 0.68);
         append_selected_field(result, report.frame_parse.fields, report, "beacon_protocol_code_candidate", 0.68);
         append_selected_field(result, report.frame_parse.fields, report, "beacon_protocol_code_hex", 0.66);
         append_selected_field(result, report.frame_parse.fields, report, "beacon_serial_fragment", 0.68);
+        append_selected_field(result, report.frame_parse.fields, report, "beacon_serial_fragment_hex", 0.66);
+        append_selected_field(result, report.frame_parse.fields, report, "beacon_registry_key", 0.68);
         append_selected_field(result, report.frame_parse.fields, report, "beacon_identity_status", 0.66);
         append_selected_field(result, report.frame_parse.fields, report, "burst_tail_fragment_hex", 0.74);
         append_selected_field(result, report.frame_parse.fields, report, "burst_fragment_hex", 0.74);
@@ -609,6 +695,8 @@ void append_path_specific_fields(FinalDecodeResult& result, const TargetReport& 
     case DecodePathType::NavigationSpreadAcquisition:
         append_selected_field(result, report.frame_parse.fields, report, "navigation_band", 0.82);
         append_selected_field(result, report.frame_parse.fields, report, "constellation_hint", 0.82);
+        append_selected_field(result, report.frame_parse.fields, report, "gnss_constellation", 0.82);
+        append_selected_field(result, report.frame_parse.fields, report, "gnss_orbit_model", 0.80);
         append_selected_field(result, report.frame_parse.fields, report, "prn_family_hint", 0.80);
         append_selected_field(result, report.frame_parse.fields, report, "message_family_hint", 0.78);
         append_selected_field(result, report.frame_parse.fields, report, "search_profile", 0.78);
@@ -631,6 +719,7 @@ void append_path_specific_fields(FinalDecodeResult& result, const TargetReport& 
         append_selected_field(result, report.frame_parse.fields, report, "measurement_products_ready", 0.76);
         append_selected_field(result, report.frame_parse.fields, report, "coarse_pseudorange_m", 0.74);
         append_selected_field(result, report.frame_parse.fields, report, "carrier_range_rate_mps", 0.72);
+        append_selected_field(result, report.frame_parse.fields, report, "gnss_time_of_week_s", 0.74);
         append_selected_field(result, report.frame_parse.fields, report, "navigation_solution_stage", 0.76);
         append_selected_field(result, report.frame_parse.fields, report, "acquisition_grade", 0.72);
         append_selected_field(result, report.frame_parse.fields, report, "navigation_observables_contract", 0.74);
@@ -659,20 +748,130 @@ void append_path_specific_fields(FinalDecodeResult& result, const TargetReport& 
         append_selected_field(result, report.frame_parse.fields, report, "gps_lnav_word9_hex", 0.56);
         append_selected_field(result, report.frame_parse.fields, report, "gps_lnav_word10_hex", 0.54);
         append_selected_field(result, report.frame_parse.fields, report, "gps_week_number_candidate", 0.66);
+        append_selected_field(result, report.frame_parse.fields, report, "gps_week_number", 0.66);
         append_selected_field(result, report.frame_parse.fields, report, "gps_ura_index_candidate", 0.64);
+        append_selected_field(result, report.frame_parse.fields, report, "gps_ura_index", 0.64);
         append_selected_field(result, report.frame_parse.fields, report, "gps_iode_candidate", 0.64);
+        append_selected_field(result, report.frame_parse.fields, report, "gps_code_on_l2", 0.62);
+        append_selected_field(result, report.frame_parse.fields, report, "gps_sv_health", 0.62);
+        append_selected_field(result, report.frame_parse.fields, report, "gps_iodc", 0.62);
+        append_selected_field(result, report.frame_parse.fields, report, "gps_l2_p_data_flag", 0.60);
+        append_selected_field(result, report.frame_parse.fields, report, "gps_clock_model_state", 0.70);
+        append_selected_field(result, report.frame_parse.fields, report, "gnss_group_delay_s", 0.64);
+        append_selected_field(result, report.frame_parse.fields, report, "gnss_toc_s", 0.64);
+        append_selected_field(result, report.frame_parse.fields, report, "gnss_clock_bias_s", 0.64);
+        append_selected_field(result, report.frame_parse.fields, report, "gnss_clock_drift_sps", 0.62);
+        append_selected_field(result, report.frame_parse.fields, report, "gnss_clock_drift_rate_sps2", 0.60);
         append_selected_field(result, report.frame_parse.fields, report, "gps_clock_correction_fragment_hex", 0.62);
+        append_selected_field(result, report.frame_parse.fields, report, "gps_tgd_s", 0.64);
+        append_selected_field(result, report.frame_parse.fields, report, "gps_toc_s", 0.64);
+        append_selected_field(result, report.frame_parse.fields, report, "gps_clock_bias_s", 0.64);
+        append_selected_field(result, report.frame_parse.fields, report, "gps_clock_drift_sps", 0.62);
+        append_selected_field(result, report.frame_parse.fields, report, "gps_clock_drift_rate_sps2", 0.60);
         append_selected_field(result, report.frame_parse.fields, report, "gps_ephemeris_block", 0.64);
         append_selected_field(result, report.frame_parse.fields, report, "gps_ephemeris_fragment_hex", 0.62);
         append_selected_field(result, report.frame_parse.fields, report, "gps_toe_candidate_s", 0.60);
+        append_selected_field(result, report.frame_parse.fields, report, "gps_toe_s", 0.62);
+        append_selected_field(result, report.frame_parse.fields, report, "gnss_toe_s", 0.62);
         append_selected_field(result, report.frame_parse.fields, report, "gps_m0_raw_candidate", 0.60);
+        append_selected_field(result, report.frame_parse.fields, report, "gps_mean_anomaly_rad", 0.62);
+        append_selected_field(result, report.frame_parse.fields, report, "gnss_mean_anomaly_rad", 0.62);
         append_selected_field(result, report.frame_parse.fields, report, "gps_eccentricity_raw_candidate", 0.58);
+        append_selected_field(result, report.frame_parse.fields, report, "gps_eccentricity", 0.60);
+        append_selected_field(result, report.frame_parse.fields, report, "gnss_eccentricity", 0.60);
         append_selected_field(result, report.frame_parse.fields, report, "gps_sqrt_a_raw_candidate", 0.58);
+        append_selected_field(result, report.frame_parse.fields, report, "gps_sqrt_a_sqrtm", 0.60);
+        append_selected_field(result, report.frame_parse.fields, report, "gnss_sqrt_a_sqrtm", 0.60);
+        append_selected_field(result, report.frame_parse.fields, report, "gps_semi_major_axis_m", 0.58);
+        append_selected_field(result, report.frame_parse.fields, report, "gnss_semi_major_axis_m", 0.58);
+        append_selected_field(result, report.frame_parse.fields, report, "gps_crs_m", 0.60);
+        append_selected_field(result, report.frame_parse.fields, report, "gnss_crs_m", 0.60);
+        append_selected_field(result, report.frame_parse.fields, report, "gps_delta_n_rad_s", 0.60);
+        append_selected_field(result, report.frame_parse.fields, report, "gnss_delta_n_rad_s", 0.60);
+        append_selected_field(result, report.frame_parse.fields, report, "gps_cuc_rad", 0.58);
+        append_selected_field(result, report.frame_parse.fields, report, "gnss_cuc_rad", 0.58);
+        append_selected_field(result, report.frame_parse.fields, report, "gps_cus_rad", 0.56);
+        append_selected_field(result, report.frame_parse.fields, report, "gnss_cus_rad", 0.56);
         append_selected_field(result, report.frame_parse.fields, report, "gps_omega0_raw_candidate", 0.58);
+        append_selected_field(result, report.frame_parse.fields, report, "gps_omega0_rad", 0.60);
+        append_selected_field(result, report.frame_parse.fields, report, "gnss_right_ascension_rad", 0.60);
         append_selected_field(result, report.frame_parse.fields, report, "gps_i0_raw_candidate", 0.58);
+        append_selected_field(result, report.frame_parse.fields, report, "gps_i0_rad", 0.58);
+        append_selected_field(result, report.frame_parse.fields, report, "gnss_inclination_rad", 0.58);
         append_selected_field(result, report.frame_parse.fields, report, "gps_omega_raw_candidate", 0.58);
+        append_selected_field(result, report.frame_parse.fields, report, "gps_omega_rad", 0.56);
+        append_selected_field(result, report.frame_parse.fields, report, "gnss_argument_of_perigee_rad", 0.56);
         append_selected_field(result, report.frame_parse.fields, report, "gps_omega_dot_raw_candidate", 0.56);
+        append_selected_field(result, report.frame_parse.fields, report, "gps_omega_dot_rad_s", 0.56);
+        append_selected_field(result, report.frame_parse.fields, report, "gnss_right_ascension_rate_rad_s", 0.56);
         append_selected_field(result, report.frame_parse.fields, report, "gps_idot_raw_candidate", 0.54);
+        append_selected_field(result, report.frame_parse.fields, report, "gps_idot_rad_s", 0.54);
+        append_selected_field(result, report.frame_parse.fields, report, "gnss_inclination_rate_rad_s", 0.54);
+        append_selected_field(result, report.frame_parse.fields, report, "gps_cic_rad", 0.58);
+        append_selected_field(result, report.frame_parse.fields, report, "gnss_cic_rad", 0.58);
+        append_selected_field(result, report.frame_parse.fields, report, "gps_cis_rad", 0.56);
+        append_selected_field(result, report.frame_parse.fields, report, "gnss_cis_rad", 0.56);
+        append_selected_field(result, report.frame_parse.fields, report, "gps_crc_m", 0.56);
+        append_selected_field(result, report.frame_parse.fields, report, "gnss_crc_m", 0.56);
+        append_selected_field(result, report.frame_parse.fields, report, "gps_navigation_message_complete", 0.76);
+        append_selected_field(result, report.frame_parse.fields, report, "gnss_navigation_message_complete", 0.76);
+        append_selected_field(result, report.frame_parse.fields, report, "gps_ephemeris_ready", 0.76);
+        append_selected_field(result, report.frame_parse.fields, report, "gnss_ephemeris_ready", 0.76);
+        append_selected_field(result, report.frame_parse.fields, report, "gps_satellite_state_ready", 0.74);
+        append_selected_field(result, report.frame_parse.fields, report, "gnss_satellite_state_ready", 0.74);
+        append_selected_field(result, report.frame_parse.fields, report, "gps_measurement_epoch_s", 0.72);
+        append_selected_field(result, report.frame_parse.fields, report, "gnss_measurement_epoch_s", 0.72);
+        append_selected_field(result, report.frame_parse.fields, report, "gps_satellite_clock_bias_s", 0.72);
+        append_selected_field(result, report.frame_parse.fields, report, "gps_satellite_clock_drift_sps", 0.70);
+        append_selected_field(result, report.frame_parse.fields, report, "gnss_satellite_clock_bias_s", 0.72);
+        append_selected_field(result, report.frame_parse.fields, report, "gnss_satellite_clock_drift_sps", 0.70);
+        append_selected_field(result, report.frame_parse.fields, report, "gps_satellite_position_ecef_x_m", 0.74);
+        append_selected_field(result, report.frame_parse.fields, report, "gps_satellite_position_ecef_y_m", 0.74);
+        append_selected_field(result, report.frame_parse.fields, report, "gps_satellite_position_ecef_z_m", 0.74);
+        append_selected_field(result, report.frame_parse.fields, report, "gnss_satellite_position_ecef_x_m", 0.74);
+        append_selected_field(result, report.frame_parse.fields, report, "gnss_satellite_position_ecef_y_m", 0.74);
+        append_selected_field(result, report.frame_parse.fields, report, "gnss_satellite_position_ecef_z_m", 0.74);
+        append_selected_field(result, report.frame_parse.fields, report, "gps_satellite_velocity_ecef_x_mps", 0.70);
+        append_selected_field(result, report.frame_parse.fields, report, "gps_satellite_velocity_ecef_y_mps", 0.70);
+        append_selected_field(result, report.frame_parse.fields, report, "gps_satellite_velocity_ecef_z_mps", 0.70);
+        append_selected_field(result, report.frame_parse.fields, report, "gnss_satellite_velocity_ecef_x_mps", 0.70);
+        append_selected_field(result, report.frame_parse.fields, report, "gnss_satellite_velocity_ecef_y_mps", 0.70);
+        append_selected_field(result, report.frame_parse.fields, report, "gnss_satellite_velocity_ecef_z_mps", 0.70);
+        append_selected_field(result, report.frame_parse.fields, report, "gnss_position_ecef_x_m", 0.70);
+        append_selected_field(result, report.frame_parse.fields, report, "gnss_position_ecef_y_m", 0.70);
+        append_selected_field(result, report.frame_parse.fields, report, "gnss_position_ecef_z_m", 0.70);
+        append_selected_field(result, report.frame_parse.fields, report, "gnss_velocity_ecef_x_mps", 0.68);
+        append_selected_field(result, report.frame_parse.fields, report, "gnss_velocity_ecef_y_mps", 0.68);
+        append_selected_field(result, report.frame_parse.fields, report, "gnss_velocity_ecef_z_mps", 0.68);
+        append_selected_field(result, report.frame_parse.fields, report, "gnss_acceleration_ecef_x_mps2", 0.64);
+        append_selected_field(result, report.frame_parse.fields, report, "gnss_acceleration_ecef_y_mps2", 0.64);
+        append_selected_field(result, report.frame_parse.fields, report, "gnss_acceleration_ecef_z_mps2", 0.64);
+        append_selected_field(result, report.frame_parse.fields, report, "gnss_ephemeris_epoch_s", 0.68);
+        append_selected_field(result, report.frame_parse.fields, report, "gps_corrected_pseudorange_m", 0.72);
+        append_selected_field(result, report.frame_parse.fields, report, "gps_geometric_range_m", 0.72);
+        append_selected_field(result, report.frame_parse.fields, report, "gps_pseudorange_residual_m", 0.70);
+        append_selected_field(result, report.frame_parse.fields, report, "gnss_corrected_pseudorange_m", 0.72);
+        append_selected_field(result, report.frame_parse.fields, report, "gnss_geometric_range_m", 0.72);
+        append_selected_field(result, report.frame_parse.fields, report, "gnss_pseudorange_residual_m", 0.70);
+        append_selected_field(result, report.frame_parse.fields, report, "gnss_pvt_valid", 0.80);
+        append_selected_field(result, report.frame_parse.fields, report, "gnss_pvt_solver_state", 0.78);
+        append_selected_field(result, report.frame_parse.fields, report, "gnss_pvt_used_satellites", 0.78);
+        append_selected_field(result, report.frame_parse.fields, report, "gnss_pvt_residual_rms_m", 0.76);
+        append_selected_field(result, report.frame_parse.fields, report, "gnss_pvt_gdop", 0.72);
+        append_selected_field(result, report.frame_parse.fields, report, "gnss_pvt_pdop", 0.72);
+        append_selected_field(result, report.frame_parse.fields, report, "gnss_receiver_ecef_x_m", 0.78);
+        append_selected_field(result, report.frame_parse.fields, report, "gnss_receiver_ecef_y_m", 0.78);
+        append_selected_field(result, report.frame_parse.fields, report, "gnss_receiver_ecef_z_m", 0.78);
+        append_selected_field(result, report.frame_parse.fields, report, "gnss_receiver_latitude_deg", 0.78);
+        append_selected_field(result, report.frame_parse.fields, report, "gnss_receiver_longitude_deg", 0.78);
+        append_selected_field(result, report.frame_parse.fields, report, "gnss_receiver_altitude_m", 0.76);
+        append_selected_field(result, report.frame_parse.fields, report, "gnss_receiver_clock_bias_s", 0.76);
+        append_selected_field(result, report.frame_parse.fields, report, "gnss_receiver_clock_bias_m", 0.76);
+        append_selected_field(result, report.frame_parse.fields, report, "gnss_receiver_velocity_ecef_x_mps", 0.72);
+        append_selected_field(result, report.frame_parse.fields, report, "gnss_receiver_velocity_ecef_y_mps", 0.72);
+        append_selected_field(result, report.frame_parse.fields, report, "gnss_receiver_velocity_ecef_z_mps", 0.72);
+        append_selected_field(result, report.frame_parse.fields, report, "gnss_receiver_speed_mps", 0.70);
+        append_selected_field(result, report.frame_parse.fields, report, "gnss_receiver_clock_drift_sps", 0.70);
         append_selected_field(result, report.frame_parse.fields, report, "gps_lnav_subframe_payload_hex", 0.64);
         append_selected_field(result, report.frame_parse.fields, report, "navigation_bit_window_hex", 0.70);
         break;
@@ -721,13 +920,13 @@ FinalDecodeResult FinalDecoder::decode(const TargetReport& report) const {
     if (report.frame_parse.success) {
         const bool semantic_terminal = terminal_ready_for_path(report, ready);
         const std::string terminal_reason = terminal_reason_for_path(report, semantic_terminal);
-        const std::string fallback_contract = default_contract_for_path(report.frame_parse.path);
+        const std::string fallback_contract = default_contract_for_path(report);
 
         result.success = true;
         result.terminal = semantic_terminal;
         result.plugin_backed = !plugin_key.empty();
         result.stage = !deep_stage.empty() ? deep_stage : (report.sorted.parse_stage.empty() ? "FrameParsed" : report.sorted.parse_stage);
-        result.result_type = result_type_for_path(report.frame_parse.path);
+        result.result_type = result_type_for_path(report);
         result.primary_label = report.sorted.primary_label.empty() ? result.result_type : report.sorted.primary_label;
         result.contract = !deep_contract.empty() ? deep_contract
                                                  : (!plugin_contract.empty() ? plugin_contract : fallback_contract);
