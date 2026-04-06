@@ -4268,6 +4268,17 @@ FrameParseResult parse_dvb_bbheader(const TargetReport& report, const FrameSyncM
                                             result.fields.push_back(make_field("mpeg_section_number", std::to_string(section_number), 0.68));
                                             result.fields.push_back(make_field("mpeg_last_section_number", std::to_string(last_section_number), 0.68));
                                             result.fields.push_back(make_field(
+                                                "mpeg_table_expected_sections",
+                                                std::to_string(static_cast<unsigned>(last_section_number) + 1U),
+                                                0.66));
+                                            result.fields.push_back(make_field(
+                                                "mpeg_table_sections_remaining",
+                                                std::to_string(
+                                                    section_number <= last_section_number
+                                                        ? static_cast<unsigned>(last_section_number - section_number)
+                                                        : 0U),
+                                                0.64));
+                                            result.fields.push_back(make_field(
                                                 "mpeg_section_multipart_state",
                                                 section_number == last_section_number
                                                     ? "single_section_table"
@@ -4279,6 +4290,17 @@ FrameParseResult parse_dvb_bbheader(const TargetReport& report, const FrameSyncM
                                                 mpeg_table_name(table_id) + "_EXT_" + std::to_string(table_id_extension) +
                                                     "_SEC_" + std::to_string(section_number),
                                                 0.70));
+                                            result.fields.push_back(make_field(
+                                                "mpeg_section_route_key",
+                                                mpeg_table_name(table_id) + "_EXT_" + std::to_string(table_id_extension) +
+                                                    "_SEC_" + std::to_string(section_number),
+                                                0.68));
+                                            result.fields.push_back(make_field(
+                                                "mpeg_table_entry_status",
+                                                section_number == last_section_number
+                                                    ? "table_section_terminal_visible"
+                                                    : "table_section_visible_multi_pending",
+                                                0.64));
                                         }
                                     }
                                     if (mpeg_section_visible_bytes >= mpeg_section_total_bytes &&
@@ -4363,6 +4385,11 @@ FrameParseResult parse_dvb_bbheader(const TargetReport& report, const FrameSyncM
                                                     read_bits(report.protocol.handoff.hard_bits, psi_section_offset + 83U, 13, program_map_pid)) {
                                                     result.fields.push_back(make_field("pat_program_number_0", std::to_string(program_number), 0.70));
                                                     result.fields.push_back(make_field("pat_program_map_pid_0", std::to_string(program_map_pid), 0.70));
+                                                    result.fields.push_back(make_field(
+                                                        "pat_route_key",
+                                                        "PAT_TSID_" + std::to_string(transport_stream_id) + "_SEC_" +
+                                                            std::to_string(section_number),
+                                                        0.68));
                                                 }
                                             }
                                         }
@@ -4388,6 +4415,11 @@ FrameParseResult parse_dvb_bbheader(const TargetReport& report, const FrameSyncM
                                             result.fields.push_back(make_field("pmt_last_section_number", std::to_string(last_section_number), 0.70));
                                             result.fields.push_back(make_field("pmt_pcr_pid", std::to_string(pcr_pid), 0.74));
                                             result.fields.push_back(make_field("pmt_program_info_length", std::to_string(program_info_length), 0.72));
+                                            result.fields.push_back(make_field(
+                                                "pmt_route_key",
+                                                "PMT_PRG_" + std::to_string(program_number) + "_SEC_" +
+                                                    std::to_string(section_number),
+                                                0.68));
                                             dvb_deep_stage = "mpeg_pmt_section_parsed";
                                             dvb_deep_scope = "mpeg_ts_program_map";
                                             dvb_deep_contract = "mpeg_ts_program_router_ready";
@@ -4447,6 +4479,11 @@ FrameParseResult parse_dvb_bbheader(const TargetReport& report, const FrameSyncM
                                             result.fields.push_back(make_field("nit_section_number", std::to_string(section_number), 0.70));
                                             result.fields.push_back(make_field("nit_last_section_number", std::to_string(last_section_number), 0.70));
                                             result.fields.push_back(make_field("nit_network_descriptors_length", std::to_string(network_descriptors_length), 0.70));
+                                            result.fields.push_back(make_field(
+                                                "nit_route_key",
+                                                "NIT_NET_" + std::to_string(network_id) + "_SEC_" +
+                                                    std::to_string(section_number),
+                                                0.68));
                                             dvb_deep_stage = "mpeg_nit_section_parsed";
                                             dvb_deep_scope = "mpeg_ts_network_information";
                                             dvb_deep_contract = "mpeg_ts_network_router_ready";
@@ -4513,6 +4550,11 @@ FrameParseResult parse_dvb_bbheader(const TargetReport& report, const FrameSyncM
                                             result.fields.push_back(make_field("sdt_section_number", std::to_string(section_number), 0.70));
                                             result.fields.push_back(make_field("sdt_last_section_number", std::to_string(last_section_number), 0.70));
                                             result.fields.push_back(make_field("sdt_original_network_id", std::to_string(original_network_id), 0.70));
+                                            result.fields.push_back(make_field(
+                                                "sdt_route_key",
+                                                "SDT_TS_" + std::to_string(transport_stream_id) + "_SEC_" +
+                                                    std::to_string(section_number),
+                                                0.68));
                                             dvb_deep_stage = "mpeg_sdt_section_parsed";
                                             dvb_deep_scope = "mpeg_ts_service_description";
                                             dvb_deep_contract = "mpeg_ts_service_router_ready";

@@ -460,12 +460,21 @@ std::string terminal_reason_for_path(const TargetReport& report, bool terminal_r
         return "ccsds_space_packet_fragment_router_ready";
     case DecodePathType::DVBS2BasebandFrame:
         if (usable_field_value(report, "sdt_service_id_0")) {
-            return "dvb_service_description_ready";
+            const bool section_complete =
+                truthy_flag(merged_field_value(report, "mpeg_section_crc_valid")) ||
+                contains_token_ci(merged_field_value(report, "mpeg_section_entry_status"), "complete");
+            return section_complete ? "dvb_service_description_ready" : "dvb_service_description_fragment_ready";
         }
         if (usable_field_value(report, "nit_network_id")) {
-            return "dvb_network_information_ready";
+            const bool section_complete =
+                truthy_flag(merged_field_value(report, "mpeg_section_crc_valid")) ||
+                contains_token_ci(merged_field_value(report, "mpeg_section_entry_status"), "complete");
+            return section_complete ? "dvb_network_information_ready" : "dvb_network_information_fragment_ready";
         }
         if (usable_field_value(report, "gse_protocol_type_hex")) {
+            if (contains_token_ci(merged_field_value(report, "gse_payload_completion_status"), "complete")) {
+                return "dvb_gse_payload_complete_ready";
+            }
             const std::string payload_state = merged_field_value(report, "gse_payload_entry_status");
             if (!payload_state.empty()) {
                 return "dvb_gse_payload_entry_ready";
@@ -473,7 +482,19 @@ std::string terminal_reason_for_path(const TargetReport& report, bool terminal_r
             return "dvb_gse_header_and_payload_entry_ready";
         }
         if (usable_field_value(report, "pmt_program_number")) {
-            return "dvb_pmt_program_map_ready";
+            const bool section_complete =
+                truthy_flag(merged_field_value(report, "mpeg_section_crc_valid")) ||
+                contains_token_ci(merged_field_value(report, "mpeg_section_entry_status"), "complete");
+            return section_complete ? "dvb_pmt_program_map_ready" : "dvb_pmt_program_map_fragment_ready";
+        }
+        if (usable_field_value(report, "mpeg_table_name")) {
+            const bool section_complete =
+                truthy_flag(merged_field_value(report, "mpeg_section_crc_valid")) ||
+                contains_token_ci(merged_field_value(report, "mpeg_section_entry_status"), "complete");
+            return section_complete ? "dvb_psi_section_ready" : "dvb_psi_section_fragment_ready";
+        }
+        if (contains_token_ci(merged_field_value(report, "ts_first_packet_payload_entry_status"), "complete")) {
+            return "dvb_ts_payload_ready";
         }
         return "dvb_bbheader_and_payload_entry_ready";
     case DecodePathType::TTandCBurst:
@@ -657,8 +678,12 @@ void append_path_specific_fields(FinalDecodeResult& result, const TargetReport& 
         append_selected_field(result, report.frame_parse.fields, report, "mpeg_current_next_indicator", 0.68);
         append_selected_field(result, report.frame_parse.fields, report, "mpeg_section_number", 0.68);
         append_selected_field(result, report.frame_parse.fields, report, "mpeg_last_section_number", 0.68);
+        append_selected_field(result, report.frame_parse.fields, report, "mpeg_table_expected_sections", 0.66);
+        append_selected_field(result, report.frame_parse.fields, report, "mpeg_table_sections_remaining", 0.64);
         append_selected_field(result, report.frame_parse.fields, report, "mpeg_section_key", 0.70);
+        append_selected_field(result, report.frame_parse.fields, report, "mpeg_section_route_key", 0.68);
         append_selected_field(result, report.frame_parse.fields, report, "mpeg_section_multipart_state", 0.68);
+        append_selected_field(result, report.frame_parse.fields, report, "mpeg_table_entry_status", 0.64);
         append_selected_field(result, report.frame_parse.fields, report, "mpeg_section_length", 0.74);
         append_selected_field(result, report.frame_parse.fields, report, "mpeg_section_total_bytes", 0.72);
         append_selected_field(result, report.frame_parse.fields, report, "mpeg_section_visible_bytes", 0.72);
@@ -672,22 +697,26 @@ void append_path_specific_fields(FinalDecodeResult& result, const TargetReport& 
         append_selected_field(result, report.frame_parse.fields, report, "mpeg_section_crc_status", 0.64);
         append_selected_field(result, report.frame_parse.fields, report, "mpeg_section_crc_valid", 0.66);
         append_selected_field(result, report.frame_parse.fields, report, "pat_transport_stream_id", 0.76);
+        append_selected_field(result, report.frame_parse.fields, report, "pat_route_key", 0.68);
         append_selected_field(result, report.frame_parse.fields, report, "pat_version_number", 0.72);
         append_selected_field(result, report.frame_parse.fields, report, "pat_program_count_estimate", 0.68);
         append_selected_field(result, report.frame_parse.fields, report, "pat_program_number_0", 0.74);
         append_selected_field(result, report.frame_parse.fields, report, "pat_program_map_pid_0", 0.76);
         append_selected_field(result, report.frame_parse.fields, report, "nit_network_id", 0.72);
+        append_selected_field(result, report.frame_parse.fields, report, "nit_route_key", 0.68);
         append_selected_field(result, report.frame_parse.fields, report, "nit_network_name", 0.68);
         append_selected_field(result, report.frame_parse.fields, report, "nit_network_descriptors_length", 0.66);
         append_selected_field(result, report.frame_parse.fields, report, "nit_transport_stream_id_0", 0.68);
         append_selected_field(result, report.frame_parse.fields, report, "nit_original_network_id_0", 0.66);
         append_selected_field(result, report.frame_parse.fields, report, "sdt_transport_stream_id", 0.72);
+        append_selected_field(result, report.frame_parse.fields, report, "sdt_route_key", 0.68);
         append_selected_field(result, report.frame_parse.fields, report, "sdt_service_id_0", 0.70);
         append_selected_field(result, report.frame_parse.fields, report, "sdt_descriptor_tag_0", 0.66);
         append_selected_field(result, report.frame_parse.fields, report, "sdt_service_type_name_0", 0.68);
         append_selected_field(result, report.frame_parse.fields, report, "sdt_service_provider_name_0", 0.66);
         append_selected_field(result, report.frame_parse.fields, report, "sdt_service_name_0", 0.70);
         append_selected_field(result, report.frame_parse.fields, report, "pmt_program_number", 0.74);
+        append_selected_field(result, report.frame_parse.fields, report, "pmt_route_key", 0.68);
         append_selected_field(result, report.frame_parse.fields, report, "pmt_version_number", 0.70);
         append_selected_field(result, report.frame_parse.fields, report, "pmt_current_next_indicator", 0.68);
         append_selected_field(result, report.frame_parse.fields, report, "pmt_section_number", 0.66);

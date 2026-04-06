@@ -2297,6 +2297,11 @@ int main() {
             if (!frame_parse.success ||
                 frame_field_value(frame_parse, "mpeg_table_name") != "PMT" ||
                 frame_field_value(frame_parse, "pmt_program_number") != "1" ||
+                frame_field_value(frame_parse, "mpeg_table_expected_sections") != "1" ||
+                frame_field_value(frame_parse, "mpeg_table_sections_remaining") != "0" ||
+                frame_field_value(frame_parse, "mpeg_table_entry_status") != "table_section_terminal_visible" ||
+                frame_field_value(frame_parse, "mpeg_section_route_key") != "PMT_EXT_1_SEC_0" ||
+                frame_field_value(frame_parse, "pmt_route_key") != "PMT_PRG_1_SEC_0" ||
                 frame_field_value(frame_parse, "pmt_pcr_pid") != "257" ||
                 frame_field_value(frame_parse, "pmt_stream_type_0_name") != "H264_AVC_Video" ||
                 !has_frame_field(frame_parse, "mpeg_section_key") ||
@@ -2503,6 +2508,8 @@ int main() {
             const auto frame_parse = frame_parser.parse(parsed_report);
             if (!frame_parse.success ||
                 frame_field_value(frame_parse, "mpeg_table_name") != "SDT_actual" ||
+                frame_field_value(frame_parse, "mpeg_table_entry_status") != "table_section_terminal_visible" ||
+                frame_field_value(frame_parse, "sdt_route_key") != "SDT_TS_1_SEC_0" ||
                 frame_field_value(frame_parse, "sdt_transport_stream_id") != "1" ||
                 frame_field_value(frame_parse, "sdt_service_id_0") != "1" ||
                 frame_field_value(frame_parse, "sdt_service_type_name_0") != "digital_television" ||
@@ -3365,8 +3372,12 @@ int main() {
             report.frame_parse.fields.push_back({"mpeg_current_next_indicator", "yes", 0.76});
             report.frame_parse.fields.push_back({"mpeg_section_number", "0", 0.76});
             report.frame_parse.fields.push_back({"mpeg_last_section_number", "0", 0.76});
+            report.frame_parse.fields.push_back({"mpeg_table_expected_sections", "1", 0.68});
+            report.frame_parse.fields.push_back({"mpeg_table_sections_remaining", "0", 0.66});
             report.frame_parse.fields.push_back({"mpeg_section_key", "PAT_actual_EXT_1_SEC_0", 0.78});
+            report.frame_parse.fields.push_back({"mpeg_section_route_key", "PAT_actual_EXT_1_SEC_0", 0.76});
             report.frame_parse.fields.push_back({"mpeg_section_multipart_state", "single_section_table", 0.74});
+            report.frame_parse.fields.push_back({"mpeg_table_entry_status", "table_section_terminal_visible", 0.68});
             report.frame_parse.fields.push_back({"mpeg_section_length", "18", 0.78});
             report.frame_parse.fields.push_back({"mpeg_section_total_bytes", "21", 0.76});
             report.frame_parse.fields.push_back({"mpeg_section_visible_bytes", "21", 0.76});
@@ -3393,6 +3404,10 @@ int main() {
                 final_decode.route_key != "PAT_actual_PID_256" ||
                 final_field_value(final_decode, "mpeg_table_name") != "PAT_actual" ||
                 final_field_value(final_decode, "mpeg_table_id") != "0x00" ||
+                final_field_value(final_decode, "mpeg_table_expected_sections") != "1" ||
+                final_field_value(final_decode, "mpeg_table_sections_remaining") != "0" ||
+                final_field_value(final_decode, "mpeg_table_entry_status") != "table_section_terminal_visible" ||
+                final_field_value(final_decode, "mpeg_section_route_key") != "PAT_actual_EXT_1_SEC_0" ||
                 final_field_value(final_decode, "mpeg_section_key") != "PAT_actual_EXT_1_SEC_0" ||
                 final_field_value(final_decode, "mpeg_section_entry_status") != "complete_section_entry" ||
                 final_field_value(final_decode, "mpeg_section_crc_visible") != "yes" ||
@@ -3400,7 +3415,7 @@ int main() {
                 final_field_value(final_decode, "mpeg_section_crc_valid") != "yes" ||
                 final_field_value(final_decode, "mpeg_section_crc_expected_hex") != "0xE8F95E7D" ||
                 final_field_value(final_decode, "mpeg_section_visibility_status") != "complete_section_visible" ||
-                final_field_value(final_decode, "final_terminal_reason") != "dvb_bbheader_and_payload_entry_ready" ||
+                final_field_value(final_decode, "final_terminal_reason") != "dvb_psi_section_ready" ||
                 final_field_value(final_decode, "final_standard_family") != "public_standard") {
                 std::cerr << "Smoke test failed: final decoder did not materialize DVB deep result.\n";
                 return 1;
@@ -3417,6 +3432,8 @@ int main() {
             report.frame_parse.path = vsat::DecodePathType::DVBS2BasebandFrame;
             report.frame_parse.fields.push_back({"matype1_stream_format", "TS", 0.86});
             report.frame_parse.fields.push_back({"mpeg_table_name", "PMT", 0.84});
+            report.frame_parse.fields.push_back({"mpeg_section_entry_status", "complete_section_entry", 0.72});
+            report.frame_parse.fields.push_back({"mpeg_section_crc_valid", "yes", 0.70});
             report.frame_parse.fields.push_back({"pmt_program_number", "1", 0.82});
             report.frame_parse.fields.push_back({"pmt_pcr_pid", "257", 0.80});
             report.frame_parse.fields.push_back({"pmt_stream_type_0_name", "H264_AVC_Video", 0.80});
@@ -3447,6 +3464,8 @@ int main() {
             report.frame_parse.path = vsat::DecodePathType::DVBS2BasebandFrame;
             report.frame_parse.fields.push_back({"matype1_stream_format", "TS", 0.86});
             report.frame_parse.fields.push_back({"mpeg_table_name", "SDT_actual", 0.84});
+            report.frame_parse.fields.push_back({"mpeg_section_entry_status", "complete_section_entry", 0.72});
+            report.frame_parse.fields.push_back({"mpeg_section_crc_valid", "yes", 0.70});
             report.frame_parse.fields.push_back({"sdt_transport_stream_id", "1", 0.80});
             report.frame_parse.fields.push_back({"sdt_service_id_0", "1", 0.78});
             report.frame_parse.fields.push_back({"sdt_service_type_name_0", "digital_television", 0.76});
@@ -3479,6 +3498,8 @@ int main() {
             report.frame_parse.path = vsat::DecodePathType::DVBS2BasebandFrame;
             report.frame_parse.fields.push_back({"matype1_stream_format", "TS", 0.86});
             report.frame_parse.fields.push_back({"mpeg_table_name", "NIT_actual", 0.84});
+            report.frame_parse.fields.push_back({"mpeg_section_entry_status", "complete_section_entry", 0.72});
+            report.frame_parse.fields.push_back({"mpeg_section_crc_valid", "yes", 0.70});
             report.frame_parse.fields.push_back({"nit_network_id", "42", 0.78});
             report.frame_parse.fields.push_back({"nit_network_name", "OPERATIONS", 0.76});
             report.frame_parse.fields.push_back({"nit_network_descriptors_length", "6", 0.72});
@@ -3555,6 +3576,7 @@ int main() {
                 final_field_value(final_decode, "gse_payload_completion_status") != "payload_complete_visible" ||
                 final_field_value(final_decode, "gse_reassembly_state") != "payload_visible_complete" ||
                 final_field_value(final_decode, "gse_payload_route_key") != "GSE_IPv4_complete_pdu_candidate_0x000000000000_PAYLOAD" ||
+                final_field_value(final_decode, "final_terminal_reason") != "dvb_gse_payload_complete_ready" ||
                 final_field_value(final_decode, "payload_preview_hex") != "0xABCD1234") {
                 std::cerr << "Smoke test failed: final decoder did not materialize DVB GSE deep result.\n";
                 return 1;
