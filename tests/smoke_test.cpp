@@ -2451,6 +2451,7 @@ int main() {
                 frame_field_value(frame_parse, "packet_sequence_key") != "SC42_VC2_APID291_SEQ500" ||
                 frame_field_value(frame_parse, "packet_body_entry_status") != "packet_body_fragment_entry" ||
                 frame_field_value(frame_parse, "packet_body_route_key") != "SC42_VC2_APID291_SEQ500" ||
+                frame_field_value(frame_parse, "transfer_frame_key") != "SC42_VC2_MC5_VCFC7" ||
                 !has_frame_field(frame_parse, "packet_length_field") ||
                 !has_frame_field(frame_parse, "packet_service_hint") ||
                 !has_frame_field(frame_parse, "packet_data_field_visible_octets") ||
@@ -3051,6 +3052,7 @@ int main() {
             report.frame_parse.fields.push_back({"packet_sequence_key", "SC77_VC1_APID2047_SEQ42", 0.78});
             report.frame_parse.fields.push_back({"packet_body_entry_status", "packet_body_complete_entry", 0.74});
             report.frame_parse.fields.push_back({"packet_body_route_key", "SC77_VC1_APID2047_SEQ42", 0.72});
+            report.frame_parse.fields.push_back({"transfer_frame_key", "SC77_VC1_MC0_VCFC0", 0.70});
             report.frame_parse.fields.push_back({"packet_service_hint", "telemetry_secondary_header_packet", 0.76});
             report.frame_parse.fields.push_back({"packet_data_field_visible_octets", "32", 0.74});
             report.frame_parse.fields.push_back({"packet_secondary_header_visible_octets", "2", 0.72});
@@ -3080,6 +3082,7 @@ int main() {
                 final_field_value(final_decode, "packet_sequence_key") != "SC77_VC1_APID2047_SEQ42" ||
                 final_field_value(final_decode, "packet_body_entry_status") != "packet_body_complete_entry" ||
                 final_field_value(final_decode, "packet_body_route_key") != "SC77_VC1_APID2047_SEQ42" ||
+                final_field_value(final_decode, "transfer_frame_key") != "SC77_VC1_MC0_VCFC0" ||
                 final_field_value(final_decode, "packet_service_hint") != "telemetry_secondary_header_packet" ||
                 final_field_value(final_decode, "space_packet_secondary_header_preview_hex") != "0x1122" ||
                 final_field_value(final_decode, "packet_header_preview_hex") != "0xAA55" ||
@@ -3113,6 +3116,7 @@ int main() {
             report.frame_parse.fields.push_back({"aos_signaling_field_hex", "0xD9", 0.74});
             report.frame_parse.fields.push_back({"aos_route_key", "SC427_VC7_AOSVCFC_1193046", 0.72});
             report.frame_parse.fields.push_back({"aos_channel_key", "SC427_VC7", 0.70});
+            report.frame_parse.fields.push_back({"transfer_frame_key", "SC427_VC7_MC0_VCFC0", 0.68});
             report.frame_parse.fields.push_back({"aos_data_word0_hex", "0x1234", 0.72});
             report.frame_parse.fields.push_back({"aos_data_entry_status", "aos_data_words_visible", 0.68});
             report.frame_parse.fields.push_back({"data_field_preview_hex", "0x12345678", 0.72});
@@ -3132,6 +3136,7 @@ int main() {
                 final_field_value(final_decode, "aos_route_key") != "SC427_VC7_AOSVCFC_1193046" ||
                 final_field_value(final_decode, "aos_channel_key") != "SC427_VC7" ||
                 final_field_value(final_decode, "aos_data_entry_status") != "aos_data_words_visible" ||
+                final_field_value(final_decode, "transfer_frame_key") != "SC427_VC7_MC0_VCFC0" ||
                 final_field_value(final_decode, "data_field_preview_hex") != "0x12345678" ||
                 final_field_value(final_decode, "final_terminal_reason") != "deeper_decode_or_plugin_execution_pending") {
                 std::cerr << "Smoke test failed: final decoder did not materialize CCSDS AOS handoff result.\n";
