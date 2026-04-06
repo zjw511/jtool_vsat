@@ -191,6 +191,10 @@ std::string route_key_for_path(const TargetReport& report) {
         if (!nit_network_name.empty()) {
             return "NIT_" + nit_network_name;
         }
+        const std::string gse_reassembly_route_key = merged_field_value(report, "gse_reassembly_route_key");
+        if (!gse_reassembly_route_key.empty() && usable_field_value(report, "gse_fragment_id_hex")) {
+            return gse_reassembly_route_key;
+        }
         const std::string gse_route_key = merged_field_value(report, "gse_route_key");
         if (!gse_route_key.empty()) {
             return gse_route_key;
@@ -471,7 +475,14 @@ std::string terminal_reason_for_path(const TargetReport& report, bool terminal_r
                 contains_token_ci(merged_field_value(report, "mpeg_section_entry_status"), "complete");
             return section_complete ? "dvb_network_information_ready" : "dvb_network_information_fragment_ready";
         }
-        if (usable_field_value(report, "gse_protocol_type_hex")) {
+        if (usable_field_value(report, "gse_protocol_type_hex") || usable_field_value(report, "gse_fragment_id_hex")) {
+            const std::string reassembly_state = merged_field_value(report, "gse_reassembly_entry_status");
+            if (contains_token_ci(reassembly_state, "end_fragment_crc_ready")) {
+                return "dvb_gse_tail_fragment_ready";
+            }
+            if (contains_token_ci(reassembly_state, "buffer_ready")) {
+                return "dvb_gse_fragment_buffer_ready";
+            }
             if (contains_token_ci(merged_field_value(report, "gse_payload_completion_status"), "complete")) {
                 return "dvb_gse_payload_complete_ready";
             }

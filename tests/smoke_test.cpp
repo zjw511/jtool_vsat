@@ -3667,6 +3667,62 @@ int main() {
 
         {
             vsat::TargetReport report;
+            report.classification.type = vsat::ModulationType::QPSK;
+            report.classification.confidence = 0.81;
+            report.demodulation.quality_score = 0.77;
+            report.protocol.family = vsat::ProtocolFamily::DVBS2;
+            report.frame_parse.success = true;
+            report.frame_parse.path = vsat::DecodePathType::DVBS2BasebandFrame;
+            report.frame_parse.fields.push_back({"matype1_stream_format", "generic_packetized", 0.84});
+            report.frame_parse.fields.push_back({"gse_packet_state", "start_fragment_candidate", 0.80});
+            report.frame_parse.fields.push_back({"gse_protocol_type_hex", "0x86DD", 0.78});
+            report.frame_parse.fields.push_back({"gse_protocol_type_name", "IPv6", 0.76});
+            report.frame_parse.fields.push_back({"gse_start_flag", "yes", 0.74});
+            report.frame_parse.fields.push_back({"gse_end_flag", "no", 0.74});
+            report.frame_parse.fields.push_back({"gse_fragment_id", "33", 0.72});
+            report.frame_parse.fields.push_back({"gse_fragment_id_hex", "0x21", 0.70});
+            report.frame_parse.fields.push_back({"gse_total_pdu_length_bytes", "64", 0.70});
+            report.frame_parse.fields.push_back({"gse_header_layout", "start_fragment_header", 0.72});
+            report.frame_parse.fields.push_back({"gse_protocol_field_status", "inline_protocol_type", 0.68});
+            report.frame_parse.fields.push_back({"gse_label_type_name", "SixByte_Label", 0.70});
+            report.frame_parse.fields.push_back({"gse_total_header_bytes", "13", 0.68});
+            report.frame_parse.fields.push_back({"gse_payload_expected_bytes", "4", 0.66});
+            report.frame_parse.fields.push_back({"gse_fragment_payload_expected_bytes", "4", 0.66});
+            report.frame_parse.fields.push_back({"gse_payload_visible_bytes", "4", 0.66});
+            report.frame_parse.fields.push_back({"gse_fragment_payload_visible_bytes", "4", 0.66});
+            report.frame_parse.fields.push_back({"gse_payload_remaining_bytes", "0", 0.64});
+            report.frame_parse.fields.push_back({"gse_fragment_payload_remaining_bytes", "0", 0.64});
+            report.frame_parse.fields.push_back({"gse_payload_entry_status", "start_fragment_entry", 0.68});
+            report.frame_parse.fields.push_back({"gse_payload_completion_status", "payload_complete_visible", 0.66});
+            report.frame_parse.fields.push_back({"gse_reassembly_state", "await_tail_fragments", 0.66});
+            report.frame_parse.fields.push_back({"gse_reassembly_entry_status", "start_fragment_buffer_ready", 0.66});
+            report.frame_parse.fields.push_back(
+                {"gse_route_key", "GSE_IPv6_start_fragment_candidate_0x112233445566_FID_0x21", 0.66});
+            report.frame_parse.fields.push_back({"gse_reassembly_route_key", "GSE_FID_0x21_IPv6_TL_64", 0.64});
+            report.frame_parse.fields.push_back(
+                {"gse_payload_route_key", "GSE_IPv6_start_fragment_candidate_0x112233445566_FID_0x21_PAYLOAD", 0.64});
+            report.frame_parse.fields.push_back({"deep_decode_stage", "gse_header_fragment_parsed", 0.84});
+            report.frame_parse.fields.push_back({"deep_decode_scope", "bbframe_gse_payload", 0.80});
+            report.frame_parse.fields.push_back({"deep_decode_contract", "gse_packet_router_ready", 0.78});
+            report.frame_parse.fields.push_back({"l4_contract_ready", "yes", 0.84});
+            report.sorted = sorter.classify(report);
+
+            const auto final_decode = final_decoder.decode(report);
+            if (!final_decode.success ||
+                !final_decode.terminal ||
+                final_decode.route_key != "GSE_FID_0x21_IPv6_TL_64" ||
+                final_field_value(final_decode, "gse_fragment_id_hex") != "0x21" ||
+                final_field_value(final_decode, "gse_total_pdu_length_bytes") != "64" ||
+                final_field_value(final_decode, "gse_reassembly_entry_status") != "start_fragment_buffer_ready" ||
+                final_field_value(final_decode, "gse_reassembly_route_key") != "GSE_FID_0x21_IPv6_TL_64" ||
+                final_field_value(final_decode, "final_terminal_reason") != "dvb_gse_fragment_buffer_ready") {
+                std::cerr << "Smoke test failed: final decoder did not materialize DVB fragmented GSE result.\n";
+                return 1;
+            }
+        }
+
+        {
+            vsat::TargetReport report;
             report.classification.type = vsat::ModulationType::BPSK;
             report.classification.confidence = 0.80;
             report.demodulation.quality_score = 0.78;
