@@ -166,6 +166,10 @@ std::string route_key_for_path(const TargetReport& report) {
         }
         const std::string spacecraft = merged_field_value(report, "spacecraft_id");
         const std::string vcid = merged_field_value(report, "virtual_channel_id");
+        const std::string aos_vcfc = merged_field_value(report, "aos_virtual_channel_frame_count");
+        if (!spacecraft.empty() && !vcid.empty() && !aos_vcfc.empty()) {
+            return "SC" + spacecraft + "_VC" + vcid + "_AOSVCFC_" + aos_vcfc;
+        }
         const std::string apid = merged_field_value(report, "packet_apid");
         if (!spacecraft.empty() && !vcid.empty() && !apid.empty()) {
             return "SC" + spacecraft + "_VC" + vcid + "_APID" + apid;
@@ -340,6 +344,13 @@ bool terminal_ready_for_path(const TargetReport& report, bool base_ready) {
                 usable_field_value(report, "message_body_preview_hex") ||
                 usable_field_value(report, "static_report_part"));
     case DecodePathType::CCSDSTransferFrame: {
+        const bool aos_frame =
+            merged_field_value(report, "transfer_frame_version") == "1" ||
+            contains_token_ci(merged_field_value(report, "transfer_frame_profile"), "aos");
+        if (aos_frame) {
+            return usable_field_value(report, "aos_data_word0_hex") &&
+                   truthy_flag(merged_field_value(report, "l4_contract_ready"));
+        }
         const std::string packet_zone_status = lowercase(merged_field_value(report, "packet_zone_status"));
         return contains_token_ci(packet_zone_status, "parsed") ||
                contains_token_ci(packet_zone_status, "visible") ||
@@ -388,6 +399,10 @@ std::string terminal_reason_for_path(const TargetReport& report, bool terminal_r
         }
         return "ais_message_body_semantics_ready";
     case DecodePathType::CCSDSTransferFrame:
+        if (merged_field_value(report, "transfer_frame_version") == "1" ||
+            contains_token_ci(merged_field_value(report, "transfer_frame_profile"), "aos")) {
+            return "ccsds_aos_header_handoff_ready";
+        }
         return "ccsds_space_packet_route_and_body_ready";
     case DecodePathType::DVBS2BasebandFrame:
         if (usable_field_value(report, "sdt_service_id_0")) {
@@ -460,6 +475,17 @@ void append_path_specific_fields(FinalDecodeResult& result, const TargetReport& 
         append_selected_field(result, report.frame_parse.fields, report, "transfer_frame_profile", 0.80);
         append_selected_field(result, report.frame_parse.fields, report, "spacecraft_id", 0.80);
         append_selected_field(result, report.frame_parse.fields, report, "virtual_channel_id", 0.80);
+        append_selected_field(result, report.frame_parse.fields, report, "aos_spacecraft_id_low", 0.74);
+        append_selected_field(result, report.frame_parse.fields, report, "aos_spacecraft_id_extension", 0.72);
+        append_selected_field(result, report.frame_parse.fields, report, "aos_virtual_channel_frame_count", 0.76);
+        append_selected_field(result, report.frame_parse.fields, report, "aos_replay_flag", 0.72);
+        append_selected_field(result, report.frame_parse.fields, report, "aos_replay_state", 0.72);
+        append_selected_field(result, report.frame_parse.fields, report, "aos_vc_frame_count_cycle_use_flag", 0.70);
+        append_selected_field(result, report.frame_parse.fields, report, "aos_vc_frame_count_cycle", 0.70);
+        append_selected_field(result, report.frame_parse.fields, report, "aos_signaling_field_hex", 0.72);
+        append_selected_field(result, report.frame_parse.fields, report, "aos_idle_channel_flag", 0.70);
+        append_selected_field(result, report.frame_parse.fields, report, "aos_data_word0_hex", 0.70);
+        append_selected_field(result, report.frame_parse.fields, report, "aos_data_word1_hex", 0.68);
         append_selected_field(result, report.frame_parse.fields, report, "first_header_pointer_state", 0.78);
         append_selected_field(result, report.frame_parse.fields, report, "payload_framing_hint", 0.76);
         append_selected_field(result, report.frame_parse.fields, report, "packet_zone_status", 0.78);
@@ -495,6 +521,13 @@ void append_path_specific_fields(FinalDecodeResult& result, const TargetReport& 
         append_selected_field(result, report.frame_parse.fields, report, "payload_next_stage", 0.78);
         append_selected_field(result, report.frame_parse.fields, report, "ts_sync_lock", 0.78);
         append_selected_field(result, report.frame_parse.fields, report, "ts_first_packet_sync_valid", 0.78);
+        append_selected_field(result, report.frame_parse.fields, report, "ts_first_packet_adaptation_length", 0.74);
+        append_selected_field(result, report.frame_parse.fields, report, "ts_first_packet_adaptation_flags_hex", 0.70);
+        append_selected_field(result, report.frame_parse.fields, report, "ts_first_packet_random_access", 0.68);
+        append_selected_field(result, report.frame_parse.fields, report, "ts_first_packet_pcr_flag", 0.70);
+        append_selected_field(result, report.frame_parse.fields, report, "ts_first_packet_pcr_base", 0.68);
+        append_selected_field(result, report.frame_parse.fields, report, "ts_first_packet_pcr_extension", 0.66);
+        append_selected_field(result, report.frame_parse.fields, report, "ts_first_packet_pcr_27mhz", 0.66);
         append_selected_field(result, report.frame_parse.fields, report, "mpeg_table_name", 0.80);
         append_selected_field(result, report.frame_parse.fields, report, "mpeg_section_completion_ratio", 0.74);
         append_selected_field(result, report.frame_parse.fields, report, "pat_transport_stream_id", 0.76);

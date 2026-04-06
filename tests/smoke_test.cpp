@@ -295,6 +295,19 @@ void append_byte_bits(std::vector<int>& target, unsigned value) {
     append_bits(target, bits_from_u32(value & 0xFFU, 8));
 }
 
+void append_mpeg_pcr_bits(
+    std::vector<int>& target,
+    unsigned long long pcr_base,
+    unsigned pcr_extension) {
+    append_bits(target, bits_from_u32(static_cast<unsigned>((pcr_base >> 1U) & 0xFFFFFFFFU), 32));
+    append_bits(
+        target,
+        bits_from_u32(
+            static_cast<unsigned>(((pcr_base & 0x1ULL) << 7U) | (0x3FU << 1U) | ((pcr_extension >> 8U) & 0x1U)),
+            8));
+    append_bits(target, bits_from_u32(pcr_extension & 0xFFU, 8));
+}
+
 std::vector<int> bits_from_signed(int value, int width) {
     std::vector<int> bits;
     bits.reserve(static_cast<std::size_t>(width));
@@ -1991,6 +2004,60 @@ int main() {
         }
 
         {
+            std::vector<int> bits = {1, 0, 0, 1};
+            append_bits(
+                bits,
+                build_dvb_bbheader_bits(
+                    3,
+                    0,
+                    0,
+                    0,
+                    0,
+                    1,
+                    0,
+                    1504,
+                    1504,
+                    0x47,
+                    0));
+            append_byte_bits(bits, 0x47);
+            append_byte_bits(bits, 0x01);
+            append_byte_bits(bits, 0x00);
+            append_byte_bits(bits, 0x30);
+            append_byte_bits(bits, 0x07);
+            append_byte_bits(bits, 0x50);
+            append_mpeg_pcr_bits(bits, 0x01ABCDEULL, 0x101U);
+            for (int fill = 0; fill < 176; ++fill) {
+                append_byte_bits(bits, 0xFF);
+            }
+            const auto report = make_frame_sync_target(
+                bits,
+                vsat::DecodePathType::DVBS2BasebandFrame,
+                vsat::FrameSyncStrategyType::BBHeaderSearch,
+                512);
+            const auto frame_sync = synchronizer.synchronize(report);
+            if (!frame_sync.ready_for_decode ||
+                frame_sync.matches.empty() ||
+                frame_sync.matches.front().decode_path != vsat::DecodePathType::DVBS2BasebandFrame) {
+                std::cerr << "Smoke test failed: frame synchronizer did not match DVB TS-PCR BBHEADER.\n";
+                return 1;
+            }
+            auto parsed_report = report;
+            parsed_report.frame_sync = frame_sync;
+            const auto frame_parse = frame_parser.parse(parsed_report);
+            if (!frame_parse.success ||
+                frame_field_value(frame_parse, "ts_first_packet_adaptation_length") != "7" ||
+                frame_field_value(frame_parse, "ts_first_packet_random_access") != "yes" ||
+                frame_field_value(frame_parse, "ts_first_packet_pcr_flag") != "yes" ||
+                frame_field_value(frame_parse, "ts_first_packet_pcr_base") != "1752286" ||
+                frame_field_value(frame_parse, "ts_first_packet_pcr_extension") != "257" ||
+                frame_field_value(frame_parse, "ts_first_packet_pcr_27mhz") != "525686057" ||
+                frame_field_value(frame_parse, "deep_decode_stage") != "mpeg_ts_packet_header_parsed") {
+                std::cerr << "Smoke test failed: DVB parser did not expose TS adaptation/PCR fields.\n";
+                return 1;
+            }
+        }
+
+        {
             std::vector<int> bits = {1, 1, 0, 0};
             append_bits(
                 bits,
@@ -2140,6 +2207,55 @@ int main() {
                 !has_frame_field(frame_parse, "space_packet_route_key") ||
                 !has_frame_field(frame_parse, "deep_decode_stage")) {
                 std::cerr << "Smoke test failed: CCSDS parser did not expose packet-header/payload-zone fields.\n";
+                return 1;
+            }
+        }
+
+        {
+            std::vector<int> bits = {1, 0, 1};
+            append_bits(bits, bits_from_u32(0x1ACFFC1D, 32));
+            std::vector<int> aos_header;
+            append_bits(aos_header, bits_from_u32(1, 2));         // version
+            append_bits(aos_header, bits_from_u32(0xAB, 8));      // scid low
+            append_bits(aos_header, bits_from_u32(7, 6));         // vcid
+            append_bits(aos_header, bits_from_u32(0x123456, 24)); // vc frame count
+            append_bits(aos_header, bits_from_u32(1, 1));         // replay flag
+            append_bits(aos_header, bits_from_u32(1, 1));         // vcfc cycle use
+            append_bits(aos_header, bits_from_u32(1, 2));         // scid extension
+            append_bits(aos_header, bits_from_u32(9, 4));         // vcfc cycle
+            append_bits(bits, aos_header);
+            append_byte_bits(bits, 0x12);
+            append_byte_bits(bits, 0x34);
+            append_byte_bits(bits, 0x56);
+            append_byte_bits(bits, 0x78);
+            bits.insert(bits.end(), 64, 0);
+            const auto report = make_frame_sync_target(
+                bits,
+                vsat::DecodePathType::CCSDSTransferFrame,
+                vsat::FrameSyncStrategyType::ASMCorrelation,
+                256);
+            const auto frame_sync = synchronizer.synchronize(report);
+            if (!frame_sync.ready_for_decode ||
+                frame_sync.matches.empty() ||
+                frame_sync.matches.front().decode_path != vsat::DecodePathType::CCSDSTransferFrame) {
+                std::cerr << "Smoke test failed: frame synchronizer did not match CCSDS AOS ASM.\n";
+                return 1;
+            }
+            auto parsed_report = report;
+            parsed_report.frame_sync = frame_sync;
+            const auto frame_parse = frame_parser.parse(parsed_report);
+            if (!frame_parse.success ||
+                frame_field_value(frame_parse, "transfer_frame_version") != "1" ||
+                frame_field_value(frame_parse, "spacecraft_id") != "427" ||
+                frame_field_value(frame_parse, "virtual_channel_id") != "7" ||
+                frame_field_value(frame_parse, "aos_virtual_channel_frame_count") != "1193046" ||
+                frame_field_value(frame_parse, "aos_replay_flag") != "yes" ||
+                frame_field_value(frame_parse, "aos_vc_frame_count_cycle_use_flag") != "yes" ||
+                frame_field_value(frame_parse, "aos_vc_frame_count_cycle") != "9" ||
+                frame_field_value(frame_parse, "aos_signaling_field_hex") != "0xD9" ||
+                frame_field_value(frame_parse, "aos_data_word0_hex") != "0x1234" ||
+                frame_field_value(frame_parse, "deep_decode_stage") != "aos_transfer_frame_header_parsed") {
+                std::cerr << "Smoke test failed: CCSDS parser did not expose AOS transfer-frame fields.\n";
                 return 1;
             }
         }
@@ -2695,6 +2811,42 @@ int main() {
                 final_field_value(final_decode, "final_terminal_reason") != "ccsds_space_packet_route_and_body_ready" ||
                 final_field_value(final_decode, "final_standard_family") != "public_standard") {
                 std::cerr << "Smoke test failed: final decoder did not materialize CCSDS deep result.\n";
+                return 1;
+            }
+        }
+
+        {
+            vsat::TargetReport report;
+            report.classification.type = vsat::ModulationType::BPSK;
+            report.classification.confidence = 0.80;
+            report.demodulation.quality_score = 0.76;
+            report.protocol.family = vsat::ProtocolFamily::CCSDS;
+            report.frame_parse.success = true;
+            report.frame_parse.path = vsat::DecodePathType::CCSDSTransferFrame;
+            report.frame_parse.fields.push_back({"transfer_frame_version", "1", 0.84});
+            report.frame_parse.fields.push_back({"spacecraft_id", "427", 0.82});
+            report.frame_parse.fields.push_back({"virtual_channel_id", "7", 0.80});
+            report.frame_parse.fields.push_back({"transfer_frame_profile", "AOS_or_non_TM_version", 0.80});
+            report.frame_parse.fields.push_back({"aos_virtual_channel_frame_count", "1193046", 0.78});
+            report.frame_parse.fields.push_back({"aos_replay_flag", "yes", 0.76});
+            report.frame_parse.fields.push_back({"aos_replay_state", "replay_transfer_frame", 0.74});
+            report.frame_parse.fields.push_back({"aos_signaling_field_hex", "0xD9", 0.74});
+            report.frame_parse.fields.push_back({"aos_data_word0_hex", "0x1234", 0.72});
+            report.frame_parse.fields.push_back({"packet_zone_status", "aos_data_field_visible", 0.70});
+            report.frame_parse.fields.push_back({"deep_decode_stage", "aos_transfer_frame_header_parsed", 0.82});
+            report.frame_parse.fields.push_back({"deep_decode_scope", "aos_transfer_frame", 0.78});
+            report.frame_parse.fields.push_back({"deep_decode_contract", "aos_multiplexing_pdu_router_pending", 0.76});
+            report.frame_parse.fields.push_back({"l4_contract_ready", "no", 0.72});
+            report.sorted = sorter.classify(report);
+
+            const auto final_decode = final_decoder.decode(report);
+            if (!final_decode.success ||
+                final_decode.terminal ||
+                final_decode.route_key != "SC427_VC7_AOSVCFC_1193046" ||
+                final_field_value(final_decode, "aos_signaling_field_hex") != "0xD9" ||
+                final_field_value(final_decode, "aos_data_word0_hex") != "0x1234" ||
+                final_field_value(final_decode, "final_terminal_reason") != "deeper_decode_or_plugin_execution_pending") {
+                std::cerr << "Smoke test failed: final decoder did not materialize CCSDS AOS handoff result.\n";
                 return 1;
             }
         }

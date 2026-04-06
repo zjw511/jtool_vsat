@@ -1933,6 +1933,112 @@ FrameParseResult parse_ccsds(const TargetReport& report, const FrameSyncMatch& m
     result.payload_bit_length = std::min<std::size_t>(48, available_bits(bits, frame_start));
 
     unsigned version = 0;
+    if (!read_bits(bits, frame_start, 2, version)) {
+        result.note = "CCSDS ASM matched, but not enough payload bits were available for transfer-frame version parsing.";
+        return result;
+    }
+
+    if (version == 1U) {
+        unsigned spacecraft_id_low = 0;
+        unsigned vcid = 0;
+        unsigned virtual_count = 0;
+        unsigned replay_flag = 0;
+        unsigned vc_count_cycle_use_flag = 0;
+        unsigned scid_extension = 0;
+        unsigned vc_count_cycle = 0;
+        if (read_bits(bits, frame_start + 2U, 8U, spacecraft_id_low) &&
+            read_bits(bits, frame_start + 10U, 6U, vcid) &&
+            read_bits(bits, frame_start + 16U, 24U, virtual_count) &&
+            read_bits(bits, frame_start + 40U, 1U, replay_flag) &&
+            read_bits(bits, frame_start + 41U, 1U, vc_count_cycle_use_flag) &&
+            read_bits(bits, frame_start + 42U, 2U, scid_extension) &&
+            read_bits(bits, frame_start + 44U, 4U, vc_count_cycle)) {
+            const unsigned spacecraft_id =
+                scid_extension == 0U ? spacecraft_id_low
+                                     : ((scid_extension & 0x3U) << 8U) | spacecraft_id_low;
+            result.success = true;
+            result.fields.push_back(make_field("transfer_frame_version", std::to_string(version), 0.92));
+            result.fields.push_back(make_field("spacecraft_id", std::to_string(spacecraft_id), 0.90));
+            result.fields.push_back(make_field("virtual_channel_id", std::to_string(vcid), 0.90));
+            result.fields.push_back(make_field("transfer_frame_profile", ccsds_transfer_frame_profile(version), 0.86));
+            result.fields.push_back(make_field("transfer_frame_domain_hint", ccsds_transfer_domain_hint(version), 0.80));
+            result.fields.push_back(make_field("transfer_frame_primary_header_hex", bits_to_hex_string(bits, frame_start, 48), 0.78));
+            result.fields.push_back(make_field("aos_spacecraft_id_low", std::to_string(spacecraft_id_low), 0.76));
+            result.fields.push_back(make_field("aos_spacecraft_id_extension", std::to_string(scid_extension), 0.74));
+            result.fields.push_back(make_field("aos_virtual_channel_frame_count", std::to_string(virtual_count), 0.84));
+            result.fields.push_back(make_field("aos_replay_flag", yes_no(replay_flag != 0U), 0.76));
+            result.fields.push_back(make_field(
+                "aos_replay_state",
+                replay_flag != 0U ? "replay_transfer_frame" : "realtime_transfer_frame",
+                0.74));
+            result.fields.push_back(make_field("aos_vc_frame_count_cycle_use_flag", yes_no(vc_count_cycle_use_flag != 0U), 0.74));
+            result.fields.push_back(make_field("aos_vc_frame_count_cycle", std::to_string(vc_count_cycle), 0.72));
+            result.fields.push_back(make_field(
+                "aos_signaling_field_hex",
+                bits_to_hex_string(bits, frame_start + 40U, 8U),
+                0.74));
+            result.fields.push_back(make_field(
+                "aos_idle_channel_flag",
+                yes_no(vcid == 0x3FU),
+                vcid == 0x3FU ? 0.76 : 0.66));
+            result.fields.push_back(make_field(
+                "payload_framing_hint",
+                vcid == 0x3FU ? "aos_idle_data_field" : "aos_multiplexed_data_field",
+                0.72));
+            result.fields.push_back(make_field(
+                "packet_header_status",
+                vcid == 0x3FU ? "idle_data_only" : "aos_multiplexing_pdu_pending",
+                0.70));
+            result.fields.push_back(make_field(
+                "packet_zone_status",
+                vcid == 0x3FU ? "idle_data_only" : "aos_data_field_visible",
+                0.68));
+            result.fields.push_back(make_field(
+                "fec_handoff_stage",
+                protocol_field_value(report, "coding_hint").empty()
+                    ? "ccsds_aos_fec_or_deframe_candidate"
+                    : protocol_field_value(report, "coding_hint"),
+                0.72));
+
+            const std::size_t data_field_start = frame_start + 48U;
+            result.payload_bit_offset = data_field_start;
+            result.payload_bit_length = available_bits(bits, data_field_start);
+            result.fields.push_back(make_field("data_field_bits_visible", std::to_string(result.payload_bit_length), 0.80));
+            result.fields.push_back(make_field("data_field_octets_visible", std::to_string(result.payload_bit_length / 8U), 0.78));
+            result.fields.push_back(make_field(
+                "data_field_preview_hex",
+                bits_to_hex_string(bits, data_field_start, std::min<std::size_t>(64U, result.payload_bit_length)),
+                result.payload_bit_length >= 16U ? 0.76 : 0.30));
+            if (result.payload_bit_length >= 16U) {
+                result.fields.push_back(make_field(
+                    "aos_data_word0_hex",
+                    bits_to_hex_string(bits, data_field_start, 16U),
+                    0.72));
+            }
+            if (result.payload_bit_length >= 32U) {
+                result.fields.push_back(make_field(
+                    "aos_data_word1_hex",
+                    bits_to_hex_string(bits, data_field_start + 16U, 16U),
+                    0.70));
+            }
+
+            append_deep_decode_fields(
+                result,
+                "aos_transfer_frame_header_parsed",
+                "aos_transfer_frame",
+                "aos_multiplexing_pdu_router_pending",
+                false,
+                0.66);
+            result.note =
+                "Parsed CCSDS AOS transfer-frame primary header and exposed signaling-field/data-field handoff "
+                "state after ASM synchronization.";
+            return result;
+        }
+
+        result.note = "CCSDS AOS transfer-frame version matched, but not enough payload bits were available for AOS primary header parsing.";
+        return result;
+    }
+
     unsigned spacecraft_id = 0;
     unsigned vcid = 0;
     unsigned ocf_flag = 0;
@@ -3581,6 +3687,47 @@ FrameParseResult parse_dvb_bbheader(const TargetReport& report, const FrameSyncM
                     unsigned adaptation_length = 0;
                     if (read_bits(report.protocol.handoff.hard_bits, ts_header_offset + 32U, 8, adaptation_length)) {
                         result.fields.push_back(make_field("ts_first_packet_adaptation_length", std::to_string(adaptation_length), 0.74));
+                        if (adaptation_length > 0U &&
+                            ts_header_offset + 48U <= report.protocol.handoff.hard_bits.size()) {
+                            unsigned adaptation_flags = 0;
+                            if (read_bits(report.protocol.handoff.hard_bits, ts_header_offset + 40U, 8U, adaptation_flags)) {
+                                const bool discontinuity_indicator = (adaptation_flags & 0x80U) != 0U;
+                                const bool random_access_indicator = (adaptation_flags & 0x40U) != 0U;
+                                const bool elementary_stream_priority_indicator = (adaptation_flags & 0x20U) != 0U;
+                                const bool pcr_flag = (adaptation_flags & 0x10U) != 0U;
+                                const bool opcr_flag = (adaptation_flags & 0x08U) != 0U;
+                                const bool splicing_point_flag = (adaptation_flags & 0x04U) != 0U;
+                                const bool transport_private_data_flag = (adaptation_flags & 0x02U) != 0U;
+                                const bool adaptation_field_extension_flag = (adaptation_flags & 0x01U) != 0U;
+                                result.fields.push_back(make_field("ts_first_packet_adaptation_flags_hex", format_hex(adaptation_flags, 2), 0.70));
+                                result.fields.push_back(make_field("ts_first_packet_random_access", yes_no(random_access_indicator), 0.68));
+                                result.fields.push_back(make_field("ts_first_packet_discontinuity", yes_no(discontinuity_indicator), 0.66));
+                                result.fields.push_back(make_field("ts_first_packet_es_priority", yes_no(elementary_stream_priority_indicator), 0.64));
+                                result.fields.push_back(make_field("ts_first_packet_pcr_flag", yes_no(pcr_flag), 0.70));
+                                result.fields.push_back(make_field("ts_first_packet_opcr_flag", yes_no(opcr_flag), 0.62));
+                                result.fields.push_back(make_field("ts_first_packet_splicing_point_flag", yes_no(splicing_point_flag), 0.62));
+                                result.fields.push_back(make_field("ts_first_packet_private_data_flag", yes_no(transport_private_data_flag), 0.62));
+                                result.fields.push_back(make_field("ts_first_packet_adaptation_extension_flag", yes_no(adaptation_field_extension_flag), 0.62));
+                                if (pcr_flag && adaptation_length >= 7U &&
+                                    ts_header_offset + 96U <= report.protocol.handoff.hard_bits.size()) {
+                                    unsigned pcr_base_high = 0;
+                                    unsigned pcr_base_low = 0;
+                                    unsigned pcr_extension = 0;
+                                    if (read_bits(report.protocol.handoff.hard_bits, ts_header_offset + 48U, 32U, pcr_base_high) &&
+                                        read_bits(report.protocol.handoff.hard_bits, ts_header_offset + 80U, 1U, pcr_base_low) &&
+                                        read_bits(report.protocol.handoff.hard_bits, ts_header_offset + 87U, 9U, pcr_extension)) {
+                                        const unsigned long long pcr_base =
+                                            (static_cast<unsigned long long>(pcr_base_high) << 1U) |
+                                            static_cast<unsigned long long>(pcr_base_low);
+                                        const unsigned long long pcr_27mhz =
+                                            pcr_base * 300ULL + static_cast<unsigned long long>(pcr_extension);
+                                        result.fields.push_back(make_field("ts_first_packet_pcr_base", std::to_string(pcr_base), 0.70));
+                                        result.fields.push_back(make_field("ts_first_packet_pcr_extension", std::to_string(pcr_extension), 0.68));
+                                        result.fields.push_back(make_field("ts_first_packet_pcr_27mhz", std::to_string(pcr_27mhz), 0.68));
+                                    }
+                                }
+                            }
+                        }
                         ts_payload_offset = ts_header_offset + 40U + static_cast<std::size_t>(adaptation_length) * 8U;
                     }
                 }
