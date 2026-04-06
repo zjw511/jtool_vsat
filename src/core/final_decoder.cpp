@@ -642,9 +642,14 @@ void append_path_specific_fields(FinalDecodeResult& result, const TargetReport& 
         append_selected_field(result, report.frame_parse.fields, report, "ts_first_packet_pcr_base", 0.68);
         append_selected_field(result, report.frame_parse.fields, report, "ts_first_packet_pcr_extension", 0.66);
         append_selected_field(result, report.frame_parse.fields, report, "ts_first_packet_pcr_27mhz", 0.66);
+        append_selected_field(result, report.frame_parse.fields, report, "ts_first_packet_payload_expected_bytes", 0.68);
+        append_selected_field(result, report.frame_parse.fields, report, "ts_first_packet_payload_visible_bytes", 0.68);
+        append_selected_field(result, report.frame_parse.fields, report, "ts_first_packet_payload_remaining_bytes", 0.66);
+        append_selected_field(result, report.frame_parse.fields, report, "ts_first_packet_payload_entry_status", 0.66);
         append_selected_field(result, report.frame_parse.fields, report, "ts_first_packet_payload_preview_hex", 0.70);
         append_selected_field(result, report.frame_parse.fields, report, "ts_first_packet_scrambling_state", 0.70);
         append_selected_field(result, report.frame_parse.fields, report, "ts_packet_route_key", 0.72);
+        append_selected_field(result, report.frame_parse.fields, report, "ts_payload_route_key", 0.70);
         append_selected_field(result, report.frame_parse.fields, report, "mpeg_table_id", 0.76);
         append_selected_field(result, report.frame_parse.fields, report, "mpeg_table_name", 0.80);
         append_selected_field(result, report.frame_parse.fields, report, "mpeg_table_extension", 0.72);
@@ -708,17 +713,22 @@ void append_path_specific_fields(FinalDecodeResult& result, const TargetReport& 
         append_selected_field(result, report.frame_parse.fields, report, "gse_base_header_hex", 0.68);
         append_selected_field(result, report.frame_parse.fields, report, "gse_header_bytes", 0.66);
         append_selected_field(result, report.frame_parse.fields, report, "gse_label_bytes", 0.66);
+        append_selected_field(result, report.frame_parse.fields, report, "gse_total_header_bytes", 0.66);
         append_selected_field(result, report.frame_parse.fields, report, "gse_label_type_name", 0.66);
         append_selected_field(result, report.frame_parse.fields, report, "gse_label_preview_hex", 0.64);
         append_selected_field(result, report.frame_parse.fields, report, "gse_protocol_type_hex", 0.70);
         append_selected_field(result, report.frame_parse.fields, report, "gse_protocol_type_name", 0.68);
         append_selected_field(result, report.frame_parse.fields, report, "gse_payload_offset_bits", 0.64);
+        append_selected_field(result, report.frame_parse.fields, report, "gse_payload_expected_bytes", 0.64);
         append_selected_field(result, report.frame_parse.fields, report, "gse_payload_visible_bytes", 0.64);
+        append_selected_field(result, report.frame_parse.fields, report, "gse_payload_remaining_bytes", 0.62);
         append_selected_field(result, report.frame_parse.fields, report, "gse_payload_preview_hex", 0.62);
         append_selected_field(result, report.frame_parse.fields, report, "gse_fragment_coverage_ratio", 0.62);
         append_selected_field(result, report.frame_parse.fields, report, "gse_payload_entry_status", 0.66);
+        append_selected_field(result, report.frame_parse.fields, report, "gse_payload_completion_status", 0.62);
         append_selected_field(result, report.frame_parse.fields, report, "gse_reassembly_state", 0.64);
         append_selected_field(result, report.frame_parse.fields, report, "gse_route_key", 0.64);
+        append_selected_field(result, report.frame_parse.fields, report, "gse_payload_route_key", 0.62);
         append_selected_field(result, report.frame_parse.fields, report, "payload_preview_hex", 0.74);
         break;
     case DecodePathType::TTandCBurst:

@@ -4111,9 +4111,9 @@ FrameParseResult parse_dvb_bbheader(const TargetReport& report, const FrameSyncM
 
                 std::size_t ts_payload_offset = ts_header_offset + 32U;
                 const bool payload_visible = adaptation_control == 1U || adaptation_control == 3U;
+                unsigned adaptation_length = 0;
                 if ((adaptation_control == 2U || adaptation_control == 3U) &&
                     ts_header_offset + 40U <= report.protocol.handoff.hard_bits.size()) {
-                    unsigned adaptation_length = 0;
                     if (read_bits(report.protocol.handoff.hard_bits, ts_header_offset + 32U, 8, adaptation_length)) {
                         result.fields.push_back(make_field("ts_first_packet_adaptation_length", std::to_string(adaptation_length), 0.74));
                         if (adaptation_length > 0U &&
@@ -4161,18 +4161,54 @@ FrameParseResult parse_dvb_bbheader(const TargetReport& report, const FrameSyncM
                     }
                 }
 
+                const std::size_t ts_payload_expected_bytes =
+                    adaptation_control == 1U
+                        ? 184U
+                        : (adaptation_control == 3U
+                               ? (adaptation_length <= 183U ? 183U - static_cast<std::size_t>(adaptation_length) : 0U)
+                               : 0U);
+                result.fields.push_back(make_field(
+                    "ts_first_packet_payload_expected_bytes",
+                    std::to_string(ts_payload_expected_bytes),
+                    payload_visible ? 0.70 : 0.56));
                 if (payload_visible && ts_payload_offset <= report.protocol.handoff.hard_bits.size()) {
                     result.fields.push_back(make_field("ts_payload_offset_bits", std::to_string(ts_payload_offset), 0.74));
-                    if (available_bits(report.protocol.handoff.hard_bits, ts_payload_offset) > 0U) {
+                    const std::size_t ts_payload_visible_bits =
+                        available_bits(report.protocol.handoff.hard_bits, ts_payload_offset);
+                    const std::size_t ts_payload_visible_bytes = ts_payload_visible_bits / 8U;
+                    const std::size_t ts_payload_remaining_bytes =
+                        ts_payload_expected_bytes > ts_payload_visible_bytes
+                            ? ts_payload_expected_bytes - ts_payload_visible_bytes
+                            : 0U;
+                    result.fields.push_back(make_field(
+                        "ts_first_packet_payload_visible_bytes",
+                        std::to_string(ts_payload_visible_bytes),
+                        ts_payload_visible_bytes > 0U ? 0.70 : 0.46));
+                    result.fields.push_back(make_field(
+                        "ts_first_packet_payload_remaining_bytes",
+                        std::to_string(ts_payload_remaining_bytes),
+                        0.68));
+                    result.fields.push_back(make_field(
+                        "ts_first_packet_payload_entry_status",
+                        ts_payload_visible_bytes >= ts_payload_expected_bytes && ts_payload_expected_bytes > 0U
+                            ? "complete_payload_visible"
+                            : (ts_payload_visible_bytes > 0U ? "payload_fragment_visible" : "payload_empty"),
+                        ts_payload_visible_bytes >= ts_payload_expected_bytes && ts_payload_expected_bytes > 0U ? 0.70
+                                                                                                                : (ts_payload_visible_bytes > 0U ? 0.62 : 0.44)));
+                    result.fields.push_back(make_field(
+                        "ts_payload_route_key",
+                        "PID_" + std::to_string(pid) + "_CC_" + std::to_string(continuity_counter) + "_PAYLOAD",
+                        0.70));
+                    if (ts_payload_visible_bits > 0U) {
                         result.fields.push_back(make_field(
                             "ts_first_packet_payload_preview_hex",
                             bits_to_hex_string(
                                 report.protocol.handoff.hard_bits,
                                 ts_payload_offset,
-                                std::min<std::size_t>(32U, available_bits(report.protocol.handoff.hard_bits, ts_payload_offset))),
+                                std::min<std::size_t>(32U, ts_payload_visible_bits)),
                             0.70));
                     }
-                    if (pusi != 0U && available_bits(report.protocol.handoff.hard_bits, ts_payload_offset) >= 8U) {
+                    if (pusi != 0U && ts_payload_visible_bits >= 8U) {
                         unsigned pointer_field = 0;
                         if (read_bits(report.protocol.handoff.hard_bits, ts_payload_offset, 8, pointer_field)) {
                             result.fields.push_back(make_field("ts_pointer_field", std::to_string(pointer_field), 0.72));
@@ -4640,8 +4676,16 @@ FrameParseResult parse_dvb_bbheader(const TargetReport& report, const FrameSyncM
                 const std::size_t gse_payload_offset = gse_label_offset + gse_label_bytes * 8U;
                 const std::size_t gse_payload_visible_bits = available_bits(report.protocol.handoff.hard_bits, gse_payload_offset);
                 const std::size_t gse_payload_visible_bytes = gse_payload_visible_bits / 8U;
+                const std::size_t gse_total_header_bytes = gse_header_bytes + gse_label_bytes;
+                const std::size_t gse_payload_remaining_bytes =
+                    static_cast<std::size_t>(gse_length) > gse_payload_visible_bytes
+                        ? static_cast<std::size_t>(gse_length) - gse_payload_visible_bytes
+                        : 0U;
+                result.fields.push_back(make_field("gse_total_header_bytes", std::to_string(gse_total_header_bytes), 0.66));
+                result.fields.push_back(make_field("gse_payload_expected_bytes", std::to_string(gse_length), 0.66));
                 result.fields.push_back(make_field("gse_payload_offset_bits", std::to_string(gse_payload_offset), 0.64));
                 result.fields.push_back(make_field("gse_payload_visible_bytes", std::to_string(gse_payload_visible_bytes), 0.64));
+                result.fields.push_back(make_field("gse_payload_remaining_bytes", std::to_string(gse_payload_remaining_bytes), 0.62));
                 if (gse_payload_visible_bits > 0U) {
                     result.fields.push_back(make_field(
                         "gse_payload_preview_hex",
@@ -4664,6 +4708,12 @@ FrameParseResult parse_dvb_bbheader(const TargetReport& report, const FrameSyncM
                                           : (gse_end_flag ? "end_fragment_entry" : "middle_fragment_entry")),
                     0.66));
                 result.fields.push_back(make_field(
+                    "gse_payload_completion_status",
+                    gse_fragment_coverage >= 1.0 ? "payload_complete_visible"
+                                                : (gse_payload_visible_bytes > 0U ? "payload_partial_visible"
+                                                                                  : "payload_not_visible"),
+                    gse_fragment_coverage >= 1.0 ? 0.64 : (gse_payload_visible_bytes > 0U ? 0.58 : 0.42)));
+                result.fields.push_back(make_field(
                     "gse_reassembly_state",
                     gse_fragment_coverage >= 1.0
                         ? "payload_visible_complete"
@@ -4681,6 +4731,10 @@ FrameParseResult parse_dvb_bbheader(const TargetReport& report, const FrameSyncM
                         latest_field_value(result.fields, "gse_packet_state") +
                         (gse_label_key.empty() ? std::string() : "_" + gse_label_key),
                     0.64));
+                result.fields.push_back(make_field(
+                    "gse_payload_route_key",
+                    latest_field_value(result.fields, "gse_route_key") + "_PAYLOAD",
+                    0.62));
                 dvb_deep_stage = "gse_header_fragment_parsed";
                 dvb_deep_scope = "bbframe_gse_payload";
                 dvb_deep_contract = "gse_packet_router_ready";
