@@ -1792,6 +1792,10 @@ int main() {
             if (!has_frame_field(frame_parse, "burst_word0_hex") ||
                 !has_frame_field(frame_parse, "beacon_identity_fragment_hex") ||
                 !has_frame_field(frame_parse, "beacon_identity_fragment_15hex") ||
+                !has_frame_field(frame_parse, "beacon_format_name") ||
+                !has_frame_field(frame_parse, "beacon_country_code_hex") ||
+                !has_frame_field(frame_parse, "beacon_protocol_code_hex") ||
+                !has_frame_field(frame_parse, "beacon_identity_status") ||
                 frame_field_value(frame_parse, "l4_contract_ready") != "yes") {
                 std::cerr << "Smoke test failed: COSPAS-SARSAT parser did not expose deep-decode burst words.\n";
                 return 1;
@@ -1987,6 +1991,90 @@ int main() {
         }
 
         {
+            std::vector<int> bits = {1, 1, 0, 0};
+            append_bits(
+                bits,
+                build_dvb_bbheader_bits(
+                    3,
+                    0,
+                    0,
+                    0,
+                    0,
+                    1,
+                    0,
+                    1504,
+                    1504,
+                    0x47,
+                    0));
+            append_byte_bits(bits, 0x47);
+            append_byte_bits(bits, 0x40);
+            append_byte_bits(bits, 0x11);
+            append_byte_bits(bits, 0x10);
+            append_byte_bits(bits, 0x00);
+            append_byte_bits(bits, 0x42);
+            append_byte_bits(bits, 0xF0);
+            append_byte_bits(bits, 0x1D);
+            append_byte_bits(bits, 0x00);
+            append_byte_bits(bits, 0x01);
+            append_byte_bits(bits, 0xC1);
+            append_byte_bits(bits, 0x00);
+            append_byte_bits(bits, 0x00);
+            append_byte_bits(bits, 0x00);
+            append_byte_bits(bits, 0x01);
+            append_byte_bits(bits, 0xFF);
+            append_byte_bits(bits, 0x00);
+            append_byte_bits(bits, 0x01);
+            append_byte_bits(bits, 0xFF);
+            append_byte_bits(bits, 0x80);
+            append_byte_bits(bits, 0x0C);
+            append_byte_bits(bits, 0x48);
+            append_byte_bits(bits, 0x0A);
+            append_byte_bits(bits, 0x01);
+            append_byte_bits(bits, 0x03);
+            append_byte_bits(bits, 'O');
+            append_byte_bits(bits, 'P');
+            append_byte_bits(bits, 'S');
+            append_byte_bits(bits, 0x04);
+            append_byte_bits(bits, 'N');
+            append_byte_bits(bits, 'E');
+            append_byte_bits(bits, 'W');
+            append_byte_bits(bits, 'S');
+            append_byte_bits(bits, 0x00);
+            append_byte_bits(bits, 0x00);
+            append_byte_bits(bits, 0x00);
+            append_byte_bits(bits, 0x00);
+            for (int fill = 0; fill < 151; ++fill) {
+                append_byte_bits(bits, 0xFF);
+            }
+            const auto report = make_frame_sync_target(
+                bits,
+                vsat::DecodePathType::DVBS2BasebandFrame,
+                vsat::FrameSyncStrategyType::BBHeaderSearch,
+                512);
+            const auto frame_sync = synchronizer.synchronize(report);
+            if (!frame_sync.ready_for_decode ||
+                frame_sync.matches.empty() ||
+                frame_sync.matches.front().decode_path != vsat::DecodePathType::DVBS2BasebandFrame) {
+                std::cerr << "Smoke test failed: frame synchronizer did not match DVB SDT BBHEADER.\n";
+                return 1;
+            }
+            auto parsed_report = report;
+            parsed_report.frame_sync = frame_sync;
+            const auto frame_parse = frame_parser.parse(parsed_report);
+            if (!frame_parse.success ||
+                frame_field_value(frame_parse, "mpeg_table_name") != "SDT_actual" ||
+                frame_field_value(frame_parse, "sdt_transport_stream_id") != "1" ||
+                frame_field_value(frame_parse, "sdt_service_id_0") != "1" ||
+                frame_field_value(frame_parse, "sdt_service_type_name_0") != "digital_television" ||
+                frame_field_value(frame_parse, "sdt_service_provider_name_0") != "OPS" ||
+                frame_field_value(frame_parse, "sdt_service_name_0") != "NEWS" ||
+                frame_field_value(frame_parse, "deep_decode_stage") != "mpeg_sdt_section_parsed") {
+                std::cerr << "Smoke test failed: DVB parser did not expose SDT service-description fields.\n";
+                return 1;
+            }
+        }
+
+        {
             std::vector<int> bits = {0, 1, 1, 0, 1};
             append_bits(bits, bits_from_u32(0x1ACFFC1D, 32));
             std::vector<int> ccsds_header;
@@ -2039,6 +2127,10 @@ int main() {
                 frame_field_value(frame_parse, "packet_apid") != "291" ||
                 frame_field_value(frame_parse, "packet_sequence_count") != "500" ||
                 !has_frame_field(frame_parse, "packet_length_field") ||
+                !has_frame_field(frame_parse, "packet_service_hint") ||
+                !has_frame_field(frame_parse, "packet_data_field_visible_octets") ||
+                !has_frame_field(frame_parse, "packet_secondary_header_visible_octets") ||
+                !has_frame_field(frame_parse, "packet_user_data_visible_octets") ||
                 !has_frame_field(frame_parse, "packet_header_offset_bits") ||
                 !has_frame_field(frame_parse, "packet_header_preview_hex") ||
                 !has_frame_field(frame_parse, "packet_body_preview_hex") ||
@@ -2139,8 +2231,15 @@ int main() {
                 frame_field_value(frame_parse, "gps_lnav_time_of_week_s") != "74070" ||
                 frame_field_value(frame_parse, "gps_lnav_how_state") != "how_word_locked" ||
                 frame_field_value(frame_parse, "gps_lnav_words_visible") != "10" ||
+                !has_frame_field(frame_parse, "coarse_pseudorange_m") ||
+                !has_frame_field(frame_parse, "carrier_range_rate_mps") ||
                 !has_frame_field(frame_parse, "gps_lnav_word3_hex") ||
                 !has_frame_field(frame_parse, "gps_lnav_word4_hex") ||
+                !has_frame_field(frame_parse, "gps_lnav_word6_hex") ||
+                !has_frame_field(frame_parse, "gps_lnav_word10_hex") ||
+                frame_field_value(frame_parse, "gps_ephemeris_block") != "subframe3_orbit_plane" ||
+                !has_frame_field(frame_parse, "gps_omega_dot_raw_candidate") ||
+                !has_frame_field(frame_parse, "gps_idot_raw_candidate") ||
                 !has_frame_field(frame_parse, "gps_lnav_subframe_payload_hex") ||
                 frame_field_value(frame_parse, "nav_word_alignment_state") != "gps_lnav_preamble_locked") {
                 std::cerr << "Smoke test failed: GNSS parser did not expose GPS LNAV word fields.\n";
@@ -2567,9 +2666,15 @@ int main() {
             report.frame_parse.fields.push_back({"transfer_frame_profile", "TM_SpaceDataLink", 0.84});
             report.frame_parse.fields.push_back({"packet_apid", "2047", 0.82});
             report.frame_parse.fields.push_back({"packet_sequence_count", "42", 0.80});
+            report.frame_parse.fields.push_back({"packet_service_hint", "telemetry_secondary_header_packet", 0.76});
+            report.frame_parse.fields.push_back({"packet_data_field_visible_octets", "32", 0.74});
+            report.frame_parse.fields.push_back({"packet_secondary_header_visible_octets", "2", 0.72});
+            report.frame_parse.fields.push_back({"packet_user_data_visible_octets", "6", 0.72});
             report.frame_parse.fields.push_back({"packet_body_preview_hex", "0xDEADBEEF", 0.76});
             report.frame_parse.fields.push_back({"space_packet_secondary_header_preview_hex", "0x1122", 0.74});
             report.frame_parse.fields.push_back({"space_packet_user_data_preview_hex", "0x334455", 0.72});
+            report.frame_parse.fields.push_back({"packet_header_preview_hex", "0xAA55", 0.74});
+            report.frame_parse.fields.push_back({"ocf_trailer_preview_hex", "0xBEEF", 0.70});
             report.frame_parse.fields.push_back({"deep_decode_stage", "ccsds_space_packet_body_parsed", 0.84});
             report.frame_parse.fields.push_back({"deep_decode_scope", "space_packet_payload_zone", 0.80});
             report.frame_parse.fields.push_back({"deep_decode_contract", "ccsds_packet_body_ready", 0.78});
@@ -2582,7 +2687,11 @@ int main() {
                 final_decode.result_type != "CCSDS_SpacePacket" ||
                 final_decode.route_key != "SC77_VC1_APID2047" ||
                 final_field_value(final_decode, "packet_apid") != "2047" ||
+                final_field_value(final_decode, "packet_service_hint") != "telemetry_secondary_header_packet" ||
                 final_field_value(final_decode, "space_packet_secondary_header_preview_hex") != "0x1122" ||
+                final_field_value(final_decode, "packet_header_preview_hex") != "0xAA55" ||
+                final_field_value(final_decode, "packet_body_preview_hex") != "0xDEADBEEF" ||
+                final_field_value(final_decode, "ocf_trailer_preview_hex") != "0xBEEF" ||
                 final_field_value(final_decode, "final_terminal_reason") != "ccsds_space_packet_route_and_body_ready" ||
                 final_field_value(final_decode, "final_standard_family") != "public_standard") {
                 std::cerr << "Smoke test failed: final decoder did not materialize CCSDS deep result.\n";
@@ -2654,6 +2763,38 @@ int main() {
         {
             vsat::TargetReport report;
             report.classification.type = vsat::ModulationType::QPSK;
+            report.classification.confidence = 0.83;
+            report.demodulation.quality_score = 0.79;
+            report.protocol.family = vsat::ProtocolFamily::DVBS2;
+            report.frame_parse.success = true;
+            report.frame_parse.path = vsat::DecodePathType::DVBS2BasebandFrame;
+            report.frame_parse.fields.push_back({"matype1_stream_format", "TS", 0.86});
+            report.frame_parse.fields.push_back({"mpeg_table_name", "SDT_actual", 0.84});
+            report.frame_parse.fields.push_back({"sdt_transport_stream_id", "1", 0.80});
+            report.frame_parse.fields.push_back({"sdt_service_id_0", "1", 0.78});
+            report.frame_parse.fields.push_back({"sdt_service_type_name_0", "digital_television", 0.76});
+            report.frame_parse.fields.push_back({"sdt_service_provider_name_0", "OPS", 0.74});
+            report.frame_parse.fields.push_back({"sdt_service_name_0", "NEWS", 0.78});
+            report.frame_parse.fields.push_back({"deep_decode_stage", "mpeg_sdt_section_parsed", 0.84});
+            report.frame_parse.fields.push_back({"deep_decode_scope", "mpeg_ts_service_description", 0.80});
+            report.frame_parse.fields.push_back({"deep_decode_contract", "mpeg_ts_service_router_ready", 0.78});
+            report.frame_parse.fields.push_back({"l4_contract_ready", "yes", 0.84});
+            report.sorted = sorter.classify(report);
+
+            const auto final_decode = final_decoder.decode(report);
+            if (!final_decode.success ||
+                !final_decode.terminal ||
+                final_decode.route_key != "SDT_NEWS" ||
+                final_field_value(final_decode, "sdt_service_name_0") != "NEWS" ||
+                final_field_value(final_decode, "final_terminal_reason") != "dvb_service_description_ready") {
+                std::cerr << "Smoke test failed: final decoder did not materialize DVB SDT deep result.\n";
+                return 1;
+            }
+        }
+
+        {
+            vsat::TargetReport report;
+            report.classification.type = vsat::ModulationType::QPSK;
             report.classification.confidence = 0.82;
             report.demodulation.quality_score = 0.78;
             report.protocol.family = vsat::ProtocolFamily::DVBS2;
@@ -2663,6 +2804,10 @@ int main() {
             report.frame_parse.fields.push_back({"gse_packet_state", "complete_pdu_candidate", 0.80});
             report.frame_parse.fields.push_back({"gse_protocol_type_hex", "0x0800", 0.78});
             report.frame_parse.fields.push_back({"gse_protocol_type_name", "IPv4", 0.76});
+            report.frame_parse.fields.push_back({"gse_start_flag", "yes", 0.74});
+            report.frame_parse.fields.push_back({"gse_end_flag", "yes", 0.74});
+            report.frame_parse.fields.push_back({"gse_length_field", "512", 0.72});
+            report.frame_parse.fields.push_back({"payload_preview_hex", "0xABCD1234", 0.70});
             report.frame_parse.fields.push_back({"deep_decode_stage", "gse_header_fragment_parsed", 0.84});
             report.frame_parse.fields.push_back({"deep_decode_scope", "bbframe_gse_payload", 0.80});
             report.frame_parse.fields.push_back({"deep_decode_contract", "gse_packet_router_ready", 0.78});
@@ -2674,7 +2819,11 @@ int main() {
                 !final_decode.terminal ||
                 final_field_value(final_decode, "gse_packet_state") != "complete_pdu_candidate" ||
                 final_field_value(final_decode, "gse_protocol_type_hex") != "0x0800" ||
-                final_field_value(final_decode, "gse_protocol_type_name") != "IPv4") {
+                final_field_value(final_decode, "gse_protocol_type_name") != "IPv4" ||
+                final_field_value(final_decode, "gse_start_flag") != "yes" ||
+                final_field_value(final_decode, "gse_end_flag") != "yes" ||
+                final_field_value(final_decode, "gse_length_field") != "512" ||
+                final_field_value(final_decode, "payload_preview_hex") != "0xABCD1234") {
                 std::cerr << "Smoke test failed: final decoder did not materialize DVB GSE deep result.\n";
                 return 1;
             }
@@ -2693,10 +2842,22 @@ int main() {
             report.frame_parse.fields.push_back({"carrier_doppler_estimate_hz", "-2450", 0.80});
             report.frame_parse.fields.push_back({"code_phase_estimate_chips", "512.5", 0.78});
             report.frame_parse.fields.push_back({"measurement_products_ready", "yes", 0.80});
+            report.frame_parse.fields.push_back({"coarse_pseudorange_m", "150196.009", 0.76});
+            report.frame_parse.fields.push_back({"carrier_range_rate_mps", "466.034", 0.74});
             report.frame_parse.fields.push_back({"gps_lnav_preamble_valid", "yes", 0.80});
             report.frame_parse.fields.push_back({"gps_lnav_subframe_name", "Ephemeris_2", 0.78});
             report.frame_parse.fields.push_back({"gps_lnav_words_visible", "10", 0.74});
             report.frame_parse.fields.push_back({"gps_lnav_word3_hex", "0x12345678", 0.70});
+            report.frame_parse.fields.push_back({"gps_lnav_word4_hex", "0xDEADBEEF", 0.70});
+            report.frame_parse.fields.push_back({"gps_lnav_word5_hex", "0xFEEDFACE", 0.70});
+            report.frame_parse.fields.push_back({"gps_lnav_word6_hex", "0x00AA55", 0.68});
+            report.frame_parse.fields.push_back({"gps_lnav_word10_hex", "0x001122", 0.66});
+            report.frame_parse.fields.push_back({"gps_ephemeris_block", "subframe2_orbit_parameters", 0.70});
+            report.frame_parse.fields.push_back({"gps_ephemeris_fragment_hex", "0x1111222233334444", 0.68});
+            report.frame_parse.fields.push_back({"gps_toe_candidate_s", "345600", 0.66});
+            report.frame_parse.fields.push_back({"gps_lnav_subframe_payload_hex", "0xCAFEBABE", 0.70});
+            report.frame_parse.fields.push_back({"nav_word_alignment_state", "gps_word_aligned", 0.70});
+            report.frame_parse.fields.push_back({"navigation_bit_window_hex", "0x1A2B3C4D", 0.70});
             report.frame_parse.fields.push_back({"deep_decode_stage", "gnss_observables_ready", 0.84});
             report.frame_parse.fields.push_back({"deep_decode_scope", "gnss_tracking_observables", 0.80});
             report.frame_parse.fields.push_back({"deep_decode_contract", "gnss_measurement_handoff_ready", 0.78});
@@ -2710,8 +2871,19 @@ int main() {
                 final_decode.route_key != "GPS_L1_CA_G12" ||
                 final_field_value(final_decode, "top_prn_candidate") != "G12" ||
                 final_field_value(final_decode, "gps_lnav_preamble_valid") != "yes" ||
+                final_field_value(final_decode, "coarse_pseudorange_m") != "150196.009" ||
+                final_field_value(final_decode, "carrier_range_rate_mps") != "466.034" ||
                 final_field_value(final_decode, "gps_lnav_subframe_name") != "Ephemeris_2" ||
                 final_field_value(final_decode, "gps_lnav_words_visible") != "10" ||
+                final_field_value(final_decode, "gps_lnav_word4_hex") != "0xDEADBEEF" ||
+                final_field_value(final_decode, "gps_lnav_word5_hex") != "0xFEEDFACE" ||
+                final_field_value(final_decode, "gps_lnav_word6_hex") != "0x00AA55" ||
+                final_field_value(final_decode, "gps_lnav_word10_hex") != "0x001122" ||
+                final_field_value(final_decode, "gps_ephemeris_block") != "subframe2_orbit_parameters" ||
+                final_field_value(final_decode, "gps_toe_candidate_s") != "345600" ||
+                final_field_value(final_decode, "gps_lnav_subframe_payload_hex") != "0xCAFEBABE" ||
+                final_field_value(final_decode, "nav_word_alignment_state") != "gps_word_aligned" ||
+                final_field_value(final_decode, "navigation_bit_window_hex") != "0x1A2B3C4D" ||
                 final_field_value(final_decode, "final_terminal_reason") != "gnss_observables_handoff_ready") {
                 std::cerr << "Smoke test failed: final decoder did not materialize GNSS deep result.\n";
                 return 1;
@@ -2760,8 +2932,19 @@ int main() {
             report.frame_parse.path = vsat::DecodePathType::COSPASSARSATBurst;
             report.frame_parse.fields.push_back({"sync_marker_pattern", "COSPAS_15HEX", 0.84});
             report.frame_parse.fields.push_back({"burst_word0_hex", "0xA5C3", 0.80});
-            report.frame_parse.fields.push_back({"burst_fragment_hex", "0xA5C3E19F", 0.76});
+            report.frame_parse.fields.push_back({"burst_fragment_hex", "0xA5C3E19F11223344", 0.74});
             report.frame_parse.fields.push_back({"beacon_identity_fragment_hex", "0xA5C3E19F1122", 0.74});
+            report.frame_parse.fields.push_back({"beacon_identity_fragment_15hex", "0xA5C3E19F112233", 0.74});
+            report.frame_parse.fields.push_back({"beacon_word_pair_signature", "0xFEED", 0.72});
+            report.frame_parse.fields.push_back({"beacon_format_flag", "1", 0.70});
+            report.frame_parse.fields.push_back({"beacon_format_name", "long_message_protocol", 0.70});
+            report.frame_parse.fields.push_back({"beacon_country_code_candidate", "291", 0.68});
+            report.frame_parse.fields.push_back({"beacon_country_code_hex", "0x123", 0.68});
+            report.frame_parse.fields.push_back({"beacon_protocol_code_candidate", "5", 0.66});
+            report.frame_parse.fields.push_back({"beacon_protocol_code_hex", "0x5", 0.66});
+            report.frame_parse.fields.push_back({"beacon_identity_status", "long_identity_fragment_visible", 0.68});
+            report.frame_parse.fields.push_back({"burst_word1_hex", "0xC3E1", 0.74});
+            report.frame_parse.fields.push_back({"burst_tail_fragment_hex", "0x33CC", 0.72});
             report.frame_parse.fields.push_back({"deep_decode_stage", "cospas_burst_fragment_parsed", 0.84});
             report.frame_parse.fields.push_back({"deep_decode_scope", "beacon_burst_fragment", 0.80});
             report.frame_parse.fields.push_back({"deep_decode_contract", "cospas_beacon_registry_ready", 0.78});
@@ -2772,10 +2955,19 @@ int main() {
             if (!final_decode.success ||
                 !final_decode.terminal ||
                 final_decode.result_type != "COSPAS_Burst" ||
-                final_decode.route_key != "COSPAS_15HEX_0xA5C3" ||
+                final_decode.route_key != "COSPAS15_0xA5C3E19F112233" ||
                 final_field_value(final_decode, "burst_word0_hex") != "0xA5C3" ||
+                final_field_value(final_decode, "burst_word1_hex") != "0xC3E1" ||
                 final_field_value(final_decode, "beacon_identity_fragment_hex") != "0xA5C3E19F1122" ||
-                final_field_value(final_decode, "final_terminal_reason") != "cospas_burst_fragment_semantics_ready") {
+                final_field_value(final_decode, "beacon_identity_fragment_15hex") != "0xA5C3E19F112233" ||
+                final_field_value(final_decode, "beacon_word_pair_signature") != "0xFEED" ||
+                final_field_value(final_decode, "beacon_format_name") != "long_message_protocol" ||
+                final_field_value(final_decode, "beacon_country_code_hex") != "0x123" ||
+                final_field_value(final_decode, "beacon_protocol_code_hex") != "0x5" ||
+                final_field_value(final_decode, "beacon_identity_status") != "long_identity_fragment_visible" ||
+                final_field_value(final_decode, "burst_tail_fragment_hex") != "0x33CC" ||
+                final_field_value(final_decode, "burst_fragment_hex") != "0xA5C3E19F11223344" ||
+                final_field_value(final_decode, "final_terminal_reason") != "cospas_beacon_identity_fragment_ready") {
                 std::cerr << "Smoke test failed: final decoder did not materialize COSPAS deep result.\n";
                 return 1;
             }
