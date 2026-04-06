@@ -144,6 +144,11 @@ std::string route_key_for_path(const TargetReport& report) {
     switch (report.frame_parse.path) {
     case DecodePathType::AISGMSK: {
         const std::string message_type = merged_field_value(report, "message_type");
+        const std::string static_part = merged_field_value(report, "static_report_part");
+        const std::string vessel_name = merged_field_value(report, "vessel_name");
+        if (message_type == "24" && !static_part.empty() && !vessel_name.empty()) {
+            return "AIS24_" + static_part + "_" + vessel_name;
+        }
         const std::string imo = merged_field_value(report, "imo_number");
         if (!imo.empty() && imo != "0") {
             return message_type.empty() ? ("IMO_" + imo) : ("IMO_" + imo + "_MSG_" + message_type);
@@ -168,6 +173,11 @@ std::string route_key_for_path(const TargetReport& report) {
         return default_route_key(report);
     }
     case DecodePathType::DVBS2BasebandFrame: {
+        const std::string gse_protocol = merged_field_value(report, "gse_protocol_type_name");
+        const std::string gse_state = merged_field_value(report, "gse_packet_state");
+        if (!gse_protocol.empty() && !gse_state.empty()) {
+            return "GSE_" + gse_protocol + "_" + gse_state;
+        }
         const std::string pmt_program = merged_field_value(report, "pmt_program_number");
         const std::string pmt_elementary_pid = merged_field_value(report, "pmt_elementary_pid_0");
         if (!pmt_program.empty() && !pmt_elementary_pid.empty()) {
@@ -202,6 +212,10 @@ std::string route_key_for_path(const TargetReport& report) {
         return default_route_key(report);
     }
     case DecodePathType::COSPASSARSATBurst: {
+        const std::string beacon15 = merged_field_value(report, "beacon_identity_fragment_15hex");
+        if (!beacon15.empty()) {
+            return "COSPAS15_" + beacon15;
+        }
         const std::string marker = merged_field_value(report, "sync_marker_pattern");
         const std::string word0 = merged_field_value(report, "burst_word0_hex");
         const std::string word1 = merged_field_value(report, "burst_word1_hex");
@@ -219,6 +233,10 @@ std::string route_key_for_path(const TargetReport& report) {
     case DecodePathType::NavigationSpreadAcquisition: {
         const std::string constellation = merged_field_value(report, "constellation_hint");
         const std::string prn = merged_field_value(report, "top_prn_candidate");
+        const std::string subframe = merged_field_value(report, "gps_lnav_subframe_id");
+        if (!prn.empty() && !constellation.empty() && !subframe.empty()) {
+            return constellation + "_" + prn + "_SF" + subframe;
+        }
         if (!prn.empty() && !constellation.empty()) {
             return constellation + "_" + prn;
         }
@@ -305,12 +323,14 @@ bool terminal_ready_for_path(const TargetReport& report, bool base_ready) {
         return usable_field_value(report, "message_type") &&
                (truthy_flag(merged_field_value(report, "position_tuple_ready")) ||
                 usable_field_value(report, "station_type") ||
-                usable_field_value(report, "message_body_preview_hex"));
+                usable_field_value(report, "message_body_preview_hex") ||
+                usable_field_value(report, "static_report_part"));
     case DecodePathType::CCSDSTransferFrame: {
         const std::string packet_zone_status = lowercase(merged_field_value(report, "packet_zone_status"));
         return contains_token_ci(packet_zone_status, "parsed") ||
                contains_token_ci(packet_zone_status, "visible") ||
-               usable_field_value(report, "packet_apid");
+               usable_field_value(report, "packet_apid") ||
+               usable_field_value(report, "space_packet_secondary_header_preview_hex");
     }
     case DecodePathType::DVBS2BasebandFrame: {
         const bool crc_ok = truthy_flag(merged_field_value(report, "bbheader_crc_valid"));
@@ -320,18 +340,22 @@ bool terminal_ready_for_path(const TargetReport& report, bool base_ready) {
         const bool psi_ready = usable_field_value(report, "mpeg_table_name") ||
                                usable_field_value(report, "pat_program_map_pid_0");
         const bool generic_ready = contains_token_ci(merged_field_value(report, "user_packet_sync_status"), "visible");
-        return crc_ok && (ts_ready || psi_ready || generic_ready);
+        const bool gse_ready = usable_field_value(report, "gse_packet_state") ||
+                               usable_field_value(report, "gse_protocol_type_hex");
+        return crc_ok && (ts_ready || psi_ready || generic_ready || gse_ready);
     }
     case DecodePathType::TTandCBurst:
         return usable_field_value(report, "command_word") &&
                usable_field_value(report, "service_type");
     case DecodePathType::COSPASSARSATBurst:
         return usable_field_value(report, "sync_marker_pattern") &&
-               usable_field_value(report, "burst_word0_hex");
+               (usable_field_value(report, "burst_word0_hex") ||
+                usable_field_value(report, "beacon_identity_fragment_hex"));
     case DecodePathType::NavigationSpreadAcquisition:
         return truthy_flag(merged_field_value(report, "tracking_ready")) ||
                truthy_flag(merged_field_value(report, "coarse_capture_ready")) ||
-               contains_token_ci(merged_field_value(report, "measurement_products_ready"), "ready");
+               contains_token_ci(merged_field_value(report, "measurement_products_ready"), "ready") ||
+               truthy_flag(merged_field_value(report, "gps_lnav_preamble_valid"));
     default:
         return base_ready;
     }
@@ -343,16 +367,32 @@ std::string terminal_reason_for_path(const TargetReport& report, bool terminal_r
     }
     switch (report.frame_parse.path) {
     case DecodePathType::AISGMSK:
+        if (contains_token_ci(merged_field_value(report, "deep_decode_stage"), "classb")) {
+            return "ais_classb_message_semantics_ready";
+        }
         return "ais_message_body_semantics_ready";
     case DecodePathType::CCSDSTransferFrame:
         return "ccsds_space_packet_route_and_body_ready";
     case DecodePathType::DVBS2BasebandFrame:
+        if (usable_field_value(report, "gse_protocol_type_hex")) {
+            return "dvb_gse_header_and_payload_entry_ready";
+        }
+        if (usable_field_value(report, "pmt_program_number")) {
+            return "dvb_pmt_program_map_ready";
+        }
         return "dvb_bbheader_and_payload_entry_ready";
     case DecodePathType::TTandCBurst:
         return "ttc_command_service_semantics_ready";
     case DecodePathType::COSPASSARSATBurst:
+        if (usable_field_value(report, "beacon_identity_fragment_15hex")) {
+            return "cospas_beacon_identity_fragment_ready";
+        }
         return "cospas_burst_fragment_semantics_ready";
     case DecodePathType::NavigationSpreadAcquisition:
+        if (truthy_flag(merged_field_value(report, "gps_lnav_preamble_valid")) &&
+            usable_field_value(report, "gps_lnav_subframe_id")) {
+            return "gnss_lnav_word_handoff_ready";
+        }
         return "gnss_observables_handoff_ready";
     default:
         return "decode_entry_ready";
@@ -379,11 +419,16 @@ void append_path_specific_fields(FinalDecodeResult& result, const TargetReport& 
         append_selected_field(result, report.frame_parse.fields, report, "vessel_name", 0.80);
         append_selected_field(result, report.frame_parse.fields, report, "static_report_part", 0.76);
         append_selected_field(result, report.frame_parse.fields, report, "vendor_id", 0.74);
+        append_selected_field(result, report.frame_parse.fields, report, "ship_type_code", 0.74);
+        append_selected_field(result, report.frame_parse.fields, report, "dimension_to_bow_m", 0.72);
+        append_selected_field(result, report.frame_parse.fields, report, "dimension_to_stern_m", 0.72);
+        append_selected_field(result, report.frame_parse.fields, report, "epfd_type_hint", 0.72);
         append_selected_field(result, report.frame_parse.fields, report, "ship_type_hint", 0.76);
         append_selected_field(result, report.frame_parse.fields, report, "draught_m", 0.74);
         append_selected_field(result, report.frame_parse.fields, report, "destination", 0.78);
         append_selected_field(result, report.frame_parse.fields, report, "station_type", 0.74);
         append_selected_field(result, report.frame_parse.fields, report, "assigned_mode_flag", 0.72);
+        append_selected_field(result, report.frame_parse.fields, report, "data_terminal_ready", 0.70);
         append_selected_field(result, report.frame_parse.fields, report, "message_body_preview_hex", 0.70);
         break;
     case DecodePathType::CCSDSTransferFrame:
@@ -399,6 +444,9 @@ void append_path_specific_fields(FinalDecodeResult& result, const TargetReport& 
         append_selected_field(result, report.frame_parse.fields, report, "packet_apid_type", 0.78);
         append_selected_field(result, report.frame_parse.fields, report, "packet_sequence_state", 0.76);
         append_selected_field(result, report.frame_parse.fields, report, "packet_sequence_count", 0.78);
+        append_selected_field(result, report.frame_parse.fields, report, "packet_length_field", 0.76);
+        append_selected_field(result, report.frame_parse.fields, report, "packet_declared_data_octets", 0.74);
+        append_selected_field(result, report.frame_parse.fields, report, "packet_total_octets_estimate", 0.74);
         append_selected_field(result, report.frame_parse.fields, report, "packet_truncation_status", 0.76);
         append_selected_field(result, report.frame_parse.fields, report, "space_packet_secondary_header_preview_hex", 0.72);
         append_selected_field(result, report.frame_parse.fields, report, "space_packet_user_data_preview_hex", 0.70);
@@ -427,6 +475,9 @@ void append_path_specific_fields(FinalDecodeResult& result, const TargetReport& 
         append_selected_field(result, report.frame_parse.fields, report, "user_packet_sync_status", 0.74);
         append_selected_field(result, report.frame_parse.fields, report, "gse_candidate_state", 0.72);
         append_selected_field(result, report.frame_parse.fields, report, "gse_packet_state", 0.72);
+        append_selected_field(result, report.frame_parse.fields, report, "gse_start_flag", 0.70);
+        append_selected_field(result, report.frame_parse.fields, report, "gse_end_flag", 0.70);
+        append_selected_field(result, report.frame_parse.fields, report, "gse_length_field", 0.70);
         append_selected_field(result, report.frame_parse.fields, report, "gse_protocol_type_hex", 0.70);
         append_selected_field(result, report.frame_parse.fields, report, "gse_protocol_type_name", 0.68);
         append_selected_field(result, report.frame_parse.fields, report, "payload_preview_hex", 0.74);
@@ -489,6 +540,7 @@ void append_path_specific_fields(FinalDecodeResult& result, const TargetReport& 
         append_selected_field(result, report.frame_parse.fields, report, "gps_lnav_words_visible", 0.68);
         append_selected_field(result, report.frame_parse.fields, report, "gps_lnav_word3_hex", 0.66);
         append_selected_field(result, report.frame_parse.fields, report, "gps_lnav_word4_hex", 0.64);
+        append_selected_field(result, report.frame_parse.fields, report, "gps_lnav_word5_hex", 0.64);
         append_selected_field(result, report.frame_parse.fields, report, "gps_lnav_subframe_payload_hex", 0.64);
         append_selected_field(result, report.frame_parse.fields, report, "navigation_bit_window_hex", 0.70);
         break;
@@ -523,8 +575,12 @@ FinalDecodeResult FinalDecoder::decode(const TargetReport& report) const {
     FinalDecodeResult result;
     const std::string deep_stage = merged_field_value(report, "deep_decode_stage");
     const std::string deep_contract = merged_field_value(report, "deep_decode_contract");
-    const std::string plugin_key = merged_field_value(report, "decoder_plugin_key");
-    const std::string plugin_contract = merged_field_value(report, "decoder_plugin_contract");
+    const std::string plugin_key = !merged_field_value(report, "decoder_plugin_key").empty()
+                                       ? merged_field_value(report, "decoder_plugin_key")
+                                       : merged_field_value(report, "plugin_key");
+    const std::string plugin_contract = !merged_field_value(report, "decoder_plugin_contract").empty()
+                                            ? merged_field_value(report, "decoder_plugin_contract")
+                                            : merged_field_value(report, "plugin_contract");
     const bool ready =
         truthy_flag(merged_field_value(report, "l4_contract_ready")) ||
         truthy_flag(merged_field_value(report, "plugin_decode_ready")) ||

@@ -205,6 +205,52 @@ bool is_custom_payload_contract(const std::string& contract) {
     return contains_ascii_ci(contract, "custom_payload");
 }
 
+std::string classify_custom_payload_result_type(
+    const TargetReport& report,
+    const FinalDecodeResult& decoded) {
+    const std::string domain = merged_field_value(report, decoded, "service_domain_hint");
+    const std::string system = merged_field_value(report, decoded, "signal_system");
+    const std::string application = merged_field_value(report, decoded, "signal_application");
+    const std::string key = merged_field_value(report, decoded, "decoder_plugin_key");
+
+    if (contains_ascii_ci(domain, "mobile_lband") ||
+        contains_ascii_ci(system, "Iridium") ||
+        contains_ascii_ci(system, "Inmarsat") ||
+        contains_ascii_ci(system, "Thuraya") ||
+        contains_ascii_ci(system, "Globalstar")) {
+        return "Plugin_MobileSatcomPayload";
+    }
+    if (contains_ascii_ci(domain, "private") ||
+        contains_ascii_ci(system, "Military") ||
+        contains_ascii_ci(application, "military") ||
+        contains_ascii_ci(key, "generic_satcom")) {
+        return "Plugin_MilitaryPrivatePayload";
+    }
+    return "Plugin_CustomPayload";
+}
+
+std::string classify_custom_payload_state(
+    const TargetReport& report,
+    const FinalDecodeResult& decoded) {
+    const std::string system = merged_field_value(report, decoded, "signal_system");
+    if (contains_ascii_ci(system, "Iridium")) {
+        return "iridium_burst_fragment";
+    }
+    if (contains_ascii_ci(system, "Inmarsat")) {
+        return "inmarsat_lband_fragment";
+    }
+    if (contains_ascii_ci(system, "Thuraya")) {
+        return "thuraya_lband_fragment";
+    }
+    if (contains_ascii_ci(system, "Globalstar")) {
+        return "globalstar_lband_fragment";
+    }
+    if (contains_ascii_ci(system, "Military")) {
+        return "military_private_fragment";
+    }
+    return "generic_custom_fragment";
+}
+
 bool already_finalized(const FinalDecodeResult& decoded, const std::string& contract) {
     const std::string runtime_contract = field_value(decoded.fields, "plugin_runtime_contract");
     const std::string runtime_status = field_value(decoded.fields, "plugin_runtime_status");
@@ -376,20 +422,24 @@ FinalDecodeResult PluginRuntime::finalize(const TargetReport& report, const Fina
     }
 
     if (is_custom_payload_contract(contract)) {
+        const std::string result_type = classify_custom_payload_result_type(report, decoded);
+        const std::string custom_state = classify_custom_payload_state(report, decoded);
         result = with_runtime_common(
             result,
             custom_ready ? "plugin_runtime_custom_payload_decoded" : "plugin_runtime_custom_payload_registered",
-            "Plugin_CustomPayload",
+            result_type,
             custom_ready,
             custom_ready ? 0.08 : 0.03,
             "Plugin runtime registered generic custom-payload contract.");
         upsert_field(result.fields, "plugin_runtime_contract", contract, 0.84);
         upsert_field(result.fields, "plugin_runtime_key", key, 0.82);
         upsert_field(result.fields, "plugin_runtime_status", custom_ready ? "executed" : "registered", 0.82);
-        upsert_field(result.fields, "plugin_runtime_result", custom_ready ? "custom_payload_fragment_decoded" : "custom_payload_registered", 0.78);
+        upsert_field(result.fields, "plugin_runtime_result", custom_ready ? custom_state + "_decoded" : custom_state + "_registered", 0.78);
         upsert_field(result.fields, "plugin_runtime_readiness_source", readiness_reason, 0.76);
         upsert_field(result.fields, "plugin_runtime_service_domain", merged_field_value(report, decoded, "service_domain_hint"), 0.72);
         upsert_field(result.fields, "plugin_runtime_service_hint", merged_field_value(report, decoded, "service_hint"), 0.70);
+        upsert_field(result.fields, "plugin_runtime_signal_system", merged_field_value(report, decoded, "signal_system"), 0.68);
+        upsert_field(result.fields, "plugin_runtime_application", merged_field_value(report, decoded, "signal_application"), 0.66);
         upsert_field(result.fields, "plugin_runtime_fragment", merged_field_value(report, decoded, "payload_fragment_preview_hex"), 0.70);
         return result;
     }

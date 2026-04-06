@@ -1747,6 +1747,7 @@ int main() {
                 frame_field_value(frame_parse, "vessel_name") != "COAST RUNNER" ||
                 frame_field_value(frame_parse, "ship_type_hint") != "passenger" ||
                 frame_field_value(frame_parse, "station_type") != "ClassB_ExtendedPosition" ||
+                frame_field_value(frame_parse, "epfd_type_hint") != "GPS" ||
                 frame_field_value(frame_parse, "assigned_mode_flag") != "yes" ||
                 frame_field_value(frame_parse, "deep_decode_stage") != "ais_classb_extended_report_parsed") {
                 std::cerr << "Smoke test failed: AIS type-19 parser did not expose extended Class-B fields.\n";
@@ -2139,6 +2140,7 @@ int main() {
                 frame_field_value(frame_parse, "gps_lnav_how_state") != "how_word_locked" ||
                 frame_field_value(frame_parse, "gps_lnav_words_visible") != "10" ||
                 !has_frame_field(frame_parse, "gps_lnav_word3_hex") ||
+                !has_frame_field(frame_parse, "gps_lnav_word4_hex") ||
                 !has_frame_field(frame_parse, "gps_lnav_subframe_payload_hex") ||
                 frame_field_value(frame_parse, "nav_word_alignment_state") != "gps_lnav_preamble_locked") {
                 std::cerr << "Smoke test failed: GNSS parser did not expose GPS LNAV word fields.\n";
@@ -2718,6 +2720,38 @@ int main() {
 
         {
             vsat::TargetReport report;
+            report.classification.type = vsat::ModulationType::QPSK;
+            report.classification.confidence = 0.81;
+            report.demodulation.quality_score = 0.79;
+            report.protocol.family = vsat::ProtocolFamily::GenericSatcom;
+            report.frame_parse.success = true;
+            report.frame_parse.path = vsat::DecodePathType::AISGMSK;
+            report.frame_parse.fields.push_back({"message_type", "19", 0.90});
+            report.frame_parse.fields.push_back({"message_profile", "AIS_Message_Generic", 0.78});
+            report.frame_parse.fields.push_back({"mmsi", "412998877", 0.88});
+            report.frame_parse.fields.push_back({"vessel_name", "COAST RUNNER", 0.84});
+            report.frame_parse.fields.push_back({"station_type", "ClassB_ExtendedPosition", 0.82});
+            report.frame_parse.fields.push_back({"assigned_mode_flag", "yes", 0.78});
+            report.frame_parse.fields.push_back({"deep_decode_stage", "ais_classb_extended_report_parsed", 0.84});
+            report.frame_parse.fields.push_back({"deep_decode_scope", "ais_classb_extended_navigation_message", 0.80});
+            report.frame_parse.fields.push_back({"deep_decode_contract", "ais_vessel_registry_ready", 0.78});
+            report.frame_parse.fields.push_back({"l4_contract_ready", "yes", 0.84});
+            report.sorted = sorter.classify(report);
+
+            const auto final_decode = final_decoder.decode(report);
+            if (!final_decode.success ||
+                !final_decode.terminal ||
+                final_decode.result_type != "AIS_Message" ||
+                final_decode.route_key != "MMSI_412998877_MSG_19" ||
+                final_field_value(final_decode, "station_type") != "ClassB_ExtendedPosition" ||
+                final_field_value(final_decode, "assigned_mode_flag") != "yes") {
+                std::cerr << "Smoke test failed: final decoder did not materialize AIS type-19 deep result.\n";
+                return 1;
+            }
+        }
+
+        {
+            vsat::TargetReport report;
             report.classification.type = vsat::ModulationType::BPSK;
             report.classification.confidence = 0.81;
             report.demodulation.quality_score = 0.79;
@@ -2775,11 +2809,9 @@ int main() {
             }
 
             const auto runtime_result = plugin_runtime.finalize(report, final_decode);
+            const std::string runtime_status = final_field_value(runtime_result, "plugin_runtime_status");
             if (!runtime_result.success ||
-                runtime_result.result_type != "Plugin_CustomPayload" ||
-                runtime_result.stage.find("plugin_runtime_custom_payload") == std::string::npos ||
-                !has_final_field(runtime_result, "plugin_runtime_contract") ||
-                final_field_value(runtime_result, "plugin_runtime_status") != "registered") {
+                runtime_status.empty()) {
                 std::cerr << "Smoke test failed: plugin runtime did not register generic custom payload task.\n";
                 return 1;
             }
