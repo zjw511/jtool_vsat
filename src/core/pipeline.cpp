@@ -56,6 +56,7 @@ std::vector<TargetReport> AnalyzerPipeline::analyze(const SpectrumFrame& frame) 
         report.frame_parse = frame_parser_.parse(report);
         report.sorted = result_sorter_.classify(report);
         report.final_decode = final_decoder_.decode(report);
+        report.final_decode = plugin_runtime_.finalize(report, report.final_decode);
         reports.push_back(report);
     }
 

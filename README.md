@@ -72,6 +72,15 @@
 9. `SORT_GROUP_SUMMARY`
 10. `TARGET_DECODE_RESULT_FIELD`
 
+其中 `TARGET` 行还会给出统一最终解码摘要字段：
+
+1. `final_decode_state`
+   统一态：`NoDecode / StandardPartial / StandardDeepDecoded / PluginTaskPending / PluginTaskReady / PluginExecuted / PluginExecutedTerminal`
+2. `final_decode_runtime_status`
+   插件运行时状态（无插件执行时为空）
+3. `final_decode_runtime_result`
+   插件运行时结果类型（无插件执行时为空）
+
 ## 当前覆盖状态（L4）
 
 当前 catalog 内的所有 decode path 都已经统一推进到 `L4` 语义，但这里的 `L4` 明确分两类：
@@ -93,6 +102,7 @@
 2. `TARGET_FRAME_FIELD` 会输出统一的 `deep_decode_stage / deep_decode_scope / deep_decode_contract / l4_contract_ready`。
 3. `AnalyzerPipeline` 现在还会产出统一的 `FinalDecodeResult`，把公开标准深解结果和私有 plugin task 收口成一个最终结果对象。
 4. 私有链路还会同时保留 `PluginEntry / PluginPrimed / PluginReady` 语义，便于业务侧区分“已识别”和“已具备插件执行条件”。
+5. `FinalDecodeResult` 和 parity 的 `final_decode_state` 一致，可直接区分“公开标准深解”与“插件任务/插件已执行”。
 
 ## 当前边界
 

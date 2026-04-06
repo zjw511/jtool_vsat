@@ -12,6 +12,7 @@
 #include "vsat/core/modulation_feature_extractor.h"
 #include "vsat/core/parameter_estimator.h"
 #include "vsat/core/preprocessor.h"
+#include "vsat/core/plugin_runtime.h"
 #include "vsat/core/protocol_parser.h"
 #include "vsat/core/result_sorter.h"
 
@@ -40,6 +41,7 @@ private:
     FrameParser frame_parser_;
     ResultSorter result_sorter_;
     FinalDecoder final_decoder_;
+    PluginRuntime plugin_runtime_;
 };
 
 }  // namespace vsat

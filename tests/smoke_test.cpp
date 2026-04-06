@@ -4,6 +4,7 @@
 #include "vsat/core/frame_synchronizer.h"
 #include "vsat/core/iq_file_io.h"
 #include "vsat/core/pipeline.h"
+#include "vsat/core/plugin_runtime.h"
 #include "vsat/core/protocol_parser.h"
 #include "vsat/core/result_sorter.h"
 #include "vsat/core/scan_tracker.h"
@@ -2049,6 +2050,7 @@ int main() {
     {
         vsat::ResultSorter sorter;
         vsat::FinalDecoder final_decoder;
+        vsat::PluginRuntime plugin_runtime;
 
         {
             vsat::TargetReport report;
@@ -2081,6 +2083,131 @@ int main() {
 
         {
             vsat::TargetReport report;
+            report.classification.type = vsat::ModulationType::BPSK;
+            report.classification.confidence = 0.82;
+            report.demodulation.quality_score = 0.78;
+            report.protocol.family = vsat::ProtocolFamily::CCSDS;
+            report.frame_parse.success = true;
+            report.frame_parse.path = vsat::DecodePathType::CCSDSTransferFrame;
+            report.frame_parse.fields.push_back({"spacecraft_id", "77", 0.82});
+            report.frame_parse.fields.push_back({"virtual_channel_id", "1", 0.80});
+            report.frame_parse.fields.push_back({"space_packet_route_key", "SC77_VC1_APID2047", 0.86});
+            report.frame_parse.fields.push_back({"transfer_frame_profile", "TM_SpaceDataLink", 0.84});
+            report.frame_parse.fields.push_back({"packet_apid", "2047", 0.82});
+            report.frame_parse.fields.push_back({"packet_sequence_count", "42", 0.80});
+            report.frame_parse.fields.push_back({"packet_body_preview_hex", "0xDEADBEEF", 0.76});
+            report.frame_parse.fields.push_back({"deep_decode_stage", "ccsds_space_packet_body_parsed", 0.84});
+            report.frame_parse.fields.push_back({"deep_decode_scope", "space_packet_payload_zone", 0.80});
+            report.frame_parse.fields.push_back({"deep_decode_contract", "ccsds_packet_body_ready", 0.78});
+            report.frame_parse.fields.push_back({"l4_contract_ready", "yes", 0.84});
+            report.sorted = sorter.classify(report);
+
+            const auto final_decode = final_decoder.decode(report);
+            if (!final_decode.success ||
+                !final_decode.terminal ||
+                final_decode.result_type != "CCSDS_SpacePacket" ||
+                final_decode.route_key != "SC77_VC1_APID2047" ||
+                final_field_value(final_decode, "packet_apid") != "2047" ||
+                final_field_value(final_decode, "final_terminal_reason") != "ccsds_space_packet_route_and_body_ready" ||
+                final_field_value(final_decode, "final_standard_family") != "public_standard") {
+                std::cerr << "Smoke test failed: final decoder did not materialize CCSDS deep result.\n";
+                return 1;
+            }
+        }
+
+        {
+            vsat::TargetReport report;
+            report.classification.type = vsat::ModulationType::PSK8;
+            report.classification.confidence = 0.86;
+            report.demodulation.quality_score = 0.82;
+            report.protocol.family = vsat::ProtocolFamily::DVBS2;
+            report.frame_parse.success = true;
+            report.frame_parse.path = vsat::DecodePathType::DVBS2BasebandFrame;
+            report.frame_parse.fields.push_back({"matype1_stream_format", "TS", 0.86});
+            report.frame_parse.fields.push_back({"mpeg_table_name", "PAT_actual", 0.84});
+            report.frame_parse.fields.push_back({"ts_first_packet_pid", "256", 0.82});
+            report.frame_parse.fields.push_back({"payload_preview_hex", "0x47000010", 0.76});
+            report.frame_parse.fields.push_back({"deep_decode_stage", "dvb_ts_psi_section_parsed", 0.84});
+            report.frame_parse.fields.push_back({"deep_decode_scope", "mpeg_ts_program_specific_information", 0.80});
+            report.frame_parse.fields.push_back({"deep_decode_contract", "dvb_ts_psi_ready", 0.78});
+            report.frame_parse.fields.push_back({"l4_contract_ready", "yes", 0.84});
+            report.sorted = sorter.classify(report);
+
+            const auto final_decode = final_decoder.decode(report);
+            if (!final_decode.success ||
+                !final_decode.terminal ||
+                final_decode.result_type != "DVB_BBFRAME" ||
+                final_decode.route_key != "PAT_actual_PID_256" ||
+                final_field_value(final_decode, "mpeg_table_name") != "PAT_actual" ||
+                final_field_value(final_decode, "final_terminal_reason") != "dvb_bbheader_and_payload_entry_ready" ||
+                final_field_value(final_decode, "final_standard_family") != "public_standard") {
+                std::cerr << "Smoke test failed: final decoder did not materialize DVB deep result.\n";
+                return 1;
+            }
+        }
+
+        {
+            vsat::TargetReport report;
+            report.classification.type = vsat::ModulationType::BPSK;
+            report.classification.confidence = 0.80;
+            report.demodulation.quality_score = 0.78;
+            report.protocol.family = vsat::ProtocolFamily::NavigationSpreadSpectrum;
+            report.frame_parse.success = true;
+            report.frame_parse.path = vsat::DecodePathType::NavigationSpreadAcquisition;
+            report.frame_parse.fields.push_back({"constellation_hint", "GPS_L1_CA", 0.84});
+            report.frame_parse.fields.push_back({"top_prn_candidate", "G12", 0.82});
+            report.frame_parse.fields.push_back({"carrier_doppler_estimate_hz", "-2450", 0.80});
+            report.frame_parse.fields.push_back({"code_phase_estimate_chips", "512.5", 0.78});
+            report.frame_parse.fields.push_back({"measurement_products_ready", "yes", 0.80});
+            report.frame_parse.fields.push_back({"deep_decode_stage", "gnss_observables_ready", 0.84});
+            report.frame_parse.fields.push_back({"deep_decode_scope", "gnss_tracking_observables", 0.80});
+            report.frame_parse.fields.push_back({"deep_decode_contract", "gnss_measurement_handoff_ready", 0.78});
+            report.frame_parse.fields.push_back({"l4_contract_ready", "yes", 0.84});
+            report.sorted = sorter.classify(report);
+
+            const auto final_decode = final_decoder.decode(report);
+            if (!final_decode.success ||
+                !final_decode.terminal ||
+                final_decode.result_type != "GNSS_Observables" ||
+                final_decode.route_key != "GPS_L1_CA_G12" ||
+                final_field_value(final_decode, "top_prn_candidate") != "G12" ||
+                final_field_value(final_decode, "final_terminal_reason") != "gnss_observables_handoff_ready") {
+                std::cerr << "Smoke test failed: final decoder did not materialize GNSS deep result.\n";
+                return 1;
+            }
+        }
+
+        {
+            vsat::TargetReport report;
+            report.classification.type = vsat::ModulationType::BPSK;
+            report.classification.confidence = 0.81;
+            report.demodulation.quality_score = 0.79;
+            report.protocol.family = vsat::ProtocolFamily::GenericSatcom;
+            report.frame_parse.success = true;
+            report.frame_parse.path = vsat::DecodePathType::COSPASSARSATBurst;
+            report.frame_parse.fields.push_back({"sync_marker_pattern", "COSPAS_15HEX", 0.84});
+            report.frame_parse.fields.push_back({"burst_word0_hex", "0xA5C3", 0.80});
+            report.frame_parse.fields.push_back({"burst_fragment_hex", "0xA5C3E19F", 0.76});
+            report.frame_parse.fields.push_back({"deep_decode_stage", "cospas_burst_fragment_parsed", 0.84});
+            report.frame_parse.fields.push_back({"deep_decode_scope", "beacon_burst_fragment", 0.80});
+            report.frame_parse.fields.push_back({"deep_decode_contract", "cospas_beacon_registry_ready", 0.78});
+            report.frame_parse.fields.push_back({"l4_contract_ready", "yes", 0.84});
+            report.sorted = sorter.classify(report);
+
+            const auto final_decode = final_decoder.decode(report);
+            if (!final_decode.success ||
+                !final_decode.terminal ||
+                final_decode.result_type != "COSPAS_Burst" ||
+                final_decode.route_key != "COSPAS_15HEX_0xA5C3" ||
+                final_field_value(final_decode, "burst_word0_hex") != "0xA5C3" ||
+                final_field_value(final_decode, "final_terminal_reason") != "cospas_burst_fragment_semantics_ready") {
+                std::cerr << "Smoke test failed: final decoder did not materialize COSPAS deep result.\n";
+                return 1;
+            }
+        }
+
+        {
+            vsat::TargetReport report;
             report.classification.type = vsat::ModulationType::Unknown;
             report.classification.confidence = 0.70;
             report.demodulation.quality_score = 0.62;
@@ -2103,6 +2230,114 @@ int main() {
                 final_decode.route_key != "generic_satcom.custom_payload" ||
                 !has_final_field(final_decode, "decoder_plugin_contract")) {
                 std::cerr << "Smoke test failed: final decoder did not materialize protocol-level plugin task.\n";
+                return 1;
+            }
+
+            const auto runtime_result = plugin_runtime.finalize(report, final_decode);
+            if (!runtime_result.success ||
+                runtime_result.result_type != "Plugin_CustomPayload" ||
+                runtime_result.stage.find("plugin_runtime_custom_payload") == std::string::npos ||
+                !has_final_field(runtime_result, "plugin_runtime_contract") ||
+                final_field_value(runtime_result, "plugin_runtime_status") != "registered") {
+                std::cerr << "Smoke test failed: plugin runtime did not register generic custom payload task.\n";
+                return 1;
+            }
+        }
+
+        {
+            vsat::TargetReport report;
+            report.classification.type = vsat::ModulationType::QPSK;
+            report.classification.confidence = 0.78;
+            report.demodulation.quality_score = 0.76;
+            report.protocol.family = vsat::ProtocolFamily::BroadbandVSAT;
+            report.frame_parse.success = true;
+            report.frame_parse.path = vsat::DecodePathType::PluginPayloadHandoff;
+            report.frame_parse.fields.push_back({"plugin_family", "broadband_vsat", 0.76});
+            report.frame_parse.fields.push_back({"plugin_key", "vsat.broadband.packet", 0.74});
+            report.frame_parse.fields.push_back({"plugin_stage", "payload_entry_ready", 0.72});
+            report.frame_parse.fields.push_back({"payload_fragment_preview_hex", "0x600DF00D", 0.74});
+            report.frame_parse.fields.push_back({"decoder_plugin_key", "vsat.broadband.packet", 0.74});
+            report.frame_parse.fields.push_back({"decoder_plugin_contract", "plugin.vsat.packet_entry.v1", 0.72});
+            report.frame_parse.fields.push_back({"service_hint", "broadband_packet", 0.70});
+            report.frame_parse.fields.push_back({"plugin_decode_ready", "yes", 0.76});
+            report.frame_parse.fields.push_back({"deep_decode_stage", "payload_packet_fragment_parsed", 0.82});
+            report.frame_parse.fields.push_back({"deep_decode_scope", "broadband_packet_payload", 0.78});
+            report.frame_parse.fields.push_back({"deep_decode_contract", "plugin.vsat.packet_entry.v1", 0.76});
+            report.frame_parse.fields.push_back({"l4_contract_ready", "yes", 0.80});
+            report.sorted = sorter.classify(report);
+
+            const auto final_decode = final_decoder.decode(report);
+            const auto runtime_result = plugin_runtime.finalize(report, final_decode);
+            if (!runtime_result.success ||
+                !runtime_result.terminal ||
+                runtime_result.result_type != "Plugin_BroadbandPacket" ||
+                final_field_value(runtime_result, "plugin_runtime_result") != "packet_fragment_decoded" ||
+                final_field_value(runtime_result, "plugin_runtime_fragment") != "0x600DF00D") {
+                std::cerr << "Smoke test failed: plugin runtime did not execute broadband packet-entry contract.\n";
+                return 1;
+            }
+        }
+
+        {
+            vsat::TargetReport report;
+            report.classification.type = vsat::ModulationType::Unknown;
+            report.classification.confidence = 0.76;
+            report.demodulation.quality_score = 0.80;
+            report.protocol.family = vsat::ProtocolFamily::OFDMBroadband;
+            report.frame_parse.success = true;
+            report.frame_parse.path = vsat::DecodePathType::OFDMBroadbandGrid;
+            report.frame_parse.fields.push_back({"provider_hint", "Starlink", 0.82});
+            report.frame_parse.fields.push_back({"network_cluster_hint", "Ka_cluster", 0.80});
+            report.frame_parse.fields.push_back({"control_word0_hex", "0xBC93", 0.76});
+            report.frame_parse.fields.push_back({"decoder_plugin_key", "ofdm.Starlink.Ka.signaling", 0.68});
+            report.frame_parse.fields.push_back({"decoder_plugin_contract", "plugin.ofdm.frame_entry.v1", 0.66});
+            report.frame_parse.fields.push_back({"plugin_decode_ready", "yes", 0.74});
+            report.frame_parse.fields.push_back({"deep_decode_stage", "ofdm_signaling_fragment_parsed", 0.82});
+            report.frame_parse.fields.push_back({"deep_decode_scope", "ofdm_broadband_signaling", 0.78});
+            report.frame_parse.fields.push_back({"deep_decode_contract", "plugin.ofdm.frame_entry.v1", 0.76});
+            report.frame_parse.fields.push_back({"l4_contract_ready", "yes", 0.80});
+            report.sorted = sorter.classify(report);
+
+            const auto final_decode = final_decoder.decode(report);
+            const auto runtime_result = plugin_runtime.finalize(report, final_decode);
+            if (!runtime_result.success ||
+                !runtime_result.terminal ||
+                runtime_result.result_type != "Plugin_OFDMFrameEntry" ||
+                final_field_value(runtime_result, "plugin_runtime_status") != "executed" ||
+                !has_final_field(runtime_result, "plugin_runtime_control_word0")) {
+                std::cerr << "Smoke test failed: plugin runtime did not execute OFDM frame-entry contract.\n";
+                return 1;
+            }
+        }
+
+        {
+            vsat::TargetReport report;
+            report.classification.type = vsat::ModulationType::BPSK;
+            report.classification.confidence = 0.79;
+            report.demodulation.quality_score = 0.77;
+            report.protocol.family = vsat::ProtocolFamily::AnalogTransponder;
+            report.frame_parse.success = true;
+            report.frame_parse.path = vsat::DecodePathType::AnalogNarrowbandMonitor;
+            report.frame_parse.fields.push_back({"analog_mode_hint", "SSB_voice_monitor", 0.80});
+            report.frame_parse.fields.push_back({"monitor_state", "tone_locked", 0.78});
+            report.frame_parse.fields.push_back({"monitor_word0_hex", "0x1357", 0.74});
+            report.frame_parse.fields.push_back({"decoder_plugin_key", "analog.monitor.ssb", 0.72});
+            report.frame_parse.fields.push_back({"decoder_plugin_contract", "plugin.monitor.v1", 0.70});
+            report.frame_parse.fields.push_back({"plugin_decode_ready", "yes", 0.76});
+            report.frame_parse.fields.push_back({"deep_decode_stage", "analog_monitor_fragment_parsed", 0.82});
+            report.frame_parse.fields.push_back({"deep_decode_scope", "analog_subcarrier_monitor", 0.78});
+            report.frame_parse.fields.push_back({"deep_decode_contract", "plugin.monitor.v1", 0.76});
+            report.frame_parse.fields.push_back({"l4_contract_ready", "yes", 0.80});
+            report.sorted = sorter.classify(report);
+
+            const auto final_decode = final_decoder.decode(report);
+            const auto runtime_result = plugin_runtime.finalize(report, final_decode);
+            if (!runtime_result.success ||
+                !runtime_result.terminal ||
+                runtime_result.result_type != "Plugin_AnalogMonitor" ||
+                final_field_value(runtime_result, "plugin_runtime_result") != "analog_monitor_decoded" ||
+                final_field_value(runtime_result, "plugin_runtime_monitor_word0") != "0x1357") {
+                std::cerr << "Smoke test failed: plugin runtime did not execute analog monitor contract.\n";
                 return 1;
             }
         }

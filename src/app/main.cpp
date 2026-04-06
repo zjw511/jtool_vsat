@@ -227,6 +227,29 @@ std::string sort_group_key(const vsat::SortedSignalResult& sorted) {
     return family + "|" + waveform + "|" + path;
 }
 
+std::string decode_field_value(const vsat::FinalDecodeResult& final_decode, const std::string& field_name) {
+    for (const auto& field : final_decode.fields) {
+        if (field.name == field_name) {
+            return field.value;
+        }
+    }
+    return {};
+}
+
+std::string final_decode_state(const vsat::FinalDecodeResult& final_decode) {
+    if (!final_decode.success) {
+        return "NoDecode";
+    }
+    const std::string runtime_status = decode_field_value(final_decode, "plugin_runtime_status");
+    if (!runtime_status.empty()) {
+        return final_decode.terminal ? "PluginExecutedTerminal" : "PluginExecuted";
+    }
+    if (final_decode.plugin_backed) {
+        return final_decode.terminal ? "PluginTaskReady" : "PluginTaskPending";
+    }
+    return final_decode.terminal ? "StandardDeepDecoded" : "StandardPartial";
+}
+
 void print_sorted_report(const vsat::SortedSignalResult& sorted) {
     std::cout << "  Sort Bucket: " << vsat::to_string(sorted.bucket) << "\n";
     std::cout << "  Sort Stage: " << sorted.parse_stage << "\n";
@@ -252,6 +275,13 @@ void print_final_decode_report(const vsat::FinalDecodeResult& final_decode) {
     std::cout << "  Final Decode Route Key: " << final_decode.route_key << "\n";
     std::cout << "  Final Decode Contract: " << final_decode.contract << "\n";
     std::cout << "  Final Decode Confidence: " << final_decode.confidence << "\n";
+    std::cout << "  Final Decode State: " << final_decode_state(final_decode) << "\n";
+    const std::string runtime_status = decode_field_value(final_decode, "plugin_runtime_status");
+    const std::string runtime_result = decode_field_value(final_decode, "plugin_runtime_result");
+    if (!runtime_status.empty() || !runtime_result.empty()) {
+        std::cout << "  Plugin Runtime Status: " << runtime_status << "\n";
+        std::cout << "  Plugin Runtime Result: " << runtime_result << "\n";
+    }
     std::cout << "  Final Decode Fields: " << final_decode.fields.size() << "\n";
     for (const auto& field : final_decode.fields) {
         std::cout << "    Final Field: " << field.name
@@ -538,11 +568,14 @@ void print_parity_report(const std::vector<vsat::TargetReport>& reports) {
                   << ",final_decode_success=" << (report.final_decode.success ? 1 : 0)
                   << ",final_decode_terminal=" << (report.final_decode.terminal ? 1 : 0)
                   << ",final_decode_plugin_backed=" << (report.final_decode.plugin_backed ? 1 : 0)
+                  << ",final_decode_state=" << final_decode_state(report.final_decode)
                   << ",final_decode_stage=" << report.final_decode.stage
                   << ",final_decode_type=" << report.final_decode.result_type
                   << ",final_decode_label=" << report.final_decode.primary_label
                   << ",final_decode_route=" << report.final_decode.route_key
                   << ",final_decode_contract=" << report.final_decode.contract
+                  << ",final_decode_runtime_status=" << decode_field_value(report.final_decode, "plugin_runtime_status")
+                  << ",final_decode_runtime_result=" << decode_field_value(report.final_decode, "plugin_runtime_result")
                   << ",final_decode_fields=" << report.final_decode.fields.size()
                   << ",final_decode_confidence=" << report.final_decode.confidence
                   << ",emitter_id=" << report.emitter.emitter_id

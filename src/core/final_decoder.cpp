@@ -73,6 +73,35 @@ bool truthy_flag(const std::string& value) {
            normalized == "1" || normalized == "ok" || normalized == "complete";
 }
 
+std::string lowercase(std::string value) {
+    for (char& ch : value) {
+        ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+    }
+    return value;
+}
+
+bool contains_token_ci(const std::string& text, const std::string& token) {
+    if (text.empty() || token.empty()) {
+        return false;
+    }
+    return lowercase(text).find(lowercase(token)) != std::string::npos;
+}
+
+bool has_semantic_value(const std::string& value) {
+    if (value.empty()) {
+        return false;
+    }
+    const std::string normalized = lowercase(value);
+    return normalized != "unknown" &&
+           normalized != "not_available" &&
+           normalized != "pending" &&
+           normalized != "none";
+}
+
+bool usable_field_value(const TargetReport& report, const std::string& name) {
+    return has_semantic_value(merged_field_value(report, name));
+}
+
 void append_selected_field(
     FinalDecodeResult& result,
     const std::vector<ProtocolField>& primary_fields,
@@ -114,13 +143,14 @@ std::string default_route_key(const TargetReport& report) {
 std::string route_key_for_path(const TargetReport& report) {
     switch (report.frame_parse.path) {
     case DecodePathType::AISGMSK: {
+        const std::string message_type = merged_field_value(report, "message_type");
         const std::string imo = merged_field_value(report, "imo_number");
         if (!imo.empty() && imo != "0") {
-            return "IMO_" + imo;
+            return message_type.empty() ? ("IMO_" + imo) : ("IMO_" + imo + "_MSG_" + message_type);
         }
         const std::string mmsi = merged_field_value(report, "mmsi");
         if (!mmsi.empty()) {
-            return "MMSI_" + mmsi;
+            return message_type.empty() ? ("MMSI_" + mmsi) : ("MMSI_" + mmsi + "_MSG_" + message_type);
         }
         return default_route_key(report);
     }
@@ -129,13 +159,28 @@ std::string route_key_for_path(const TargetReport& report) {
         if (!route.empty()) {
             return route;
         }
+        const std::string spacecraft = merged_field_value(report, "spacecraft_id");
+        const std::string vcid = merged_field_value(report, "virtual_channel_id");
+        const std::string apid = merged_field_value(report, "packet_apid");
+        if (!spacecraft.empty() && !vcid.empty() && !apid.empty()) {
+            return "SC" + spacecraft + "_VC" + vcid + "_APID" + apid;
+        }
         return default_route_key(report);
     }
     case DecodePathType::DVBS2BasebandFrame: {
+        const std::string tsid = merged_field_value(report, "pat_transport_stream_id");
+        const std::string program = merged_field_value(report, "pat_program_number_0");
+        const std::string pmt_pid = merged_field_value(report, "pat_program_map_pid_0");
+        if (!tsid.empty() && !program.empty() && !pmt_pid.empty()) {
+            return "TSID_" + tsid + "_PRG_" + program + "_PMT_" + pmt_pid;
+        }
         const std::string table = merged_field_value(report, "mpeg_table_name");
         const std::string pid = merged_field_value(report, "ts_first_packet_pid");
         if (!table.empty() && !pid.empty()) {
             return table + "_PID_" + pid;
+        }
+        if (!pid.empty()) {
+            return "TS_PID_" + pid;
         }
         return default_route_key(report);
     }
@@ -144,20 +189,37 @@ std::string route_key_for_path(const TargetReport& report) {
         if (!route.empty()) {
             return route;
         }
+        const std::string command_word = merged_field_value(report, "command_word");
+        const std::string service_type = merged_field_value(report, "service_type");
+        if (!command_word.empty() && !service_type.empty()) {
+            return "CMD_" + command_word + "_SVC_" + service_type;
+        }
         return default_route_key(report);
     }
     case DecodePathType::COSPASSARSATBurst: {
         const std::string marker = merged_field_value(report, "sync_marker_pattern");
+        const std::string word0 = merged_field_value(report, "burst_word0_hex");
+        const std::string word1 = merged_field_value(report, "burst_word1_hex");
+        if (!marker.empty() && !word0.empty() && !word1.empty()) {
+            return marker + "_" + word0 + "_" + word1;
+        }
+        if (!marker.empty() && !word0.empty()) {
+            return marker + "_" + word0;
+        }
         if (!marker.empty()) {
             return marker;
         }
         return default_route_key(report);
     }
     case DecodePathType::NavigationSpreadAcquisition: {
-        const std::string prn = merged_field_value(report, "top_prn_candidate");
         const std::string constellation = merged_field_value(report, "constellation_hint");
+        const std::string prn = merged_field_value(report, "top_prn_candidate");
         if (!prn.empty() && !constellation.empty()) {
             return constellation + "_" + prn;
+        }
+        const std::string prn_family = merged_field_value(report, "prn_family_hint");
+        if (!constellation.empty() && !prn_family.empty()) {
+            return constellation + "_" + prn_family;
         }
         return default_route_key(report);
     }
@@ -209,47 +271,196 @@ std::string result_type_for_path(DecodePathType path) {
     }
 }
 
+std::string default_contract_for_path(DecodePathType path) {
+    switch (path) {
+    case DecodePathType::AISGMSK:
+        return "ais_message_router_ready";
+    case DecodePathType::COSPASSARSATBurst:
+        return "cospas_beacon_payload_router_ready";
+    case DecodePathType::DVBS2BasebandFrame:
+        return "bbframe_payload_router_ready";
+    case DecodePathType::CCSDSTransferFrame:
+        return "ccsds_space_packet_router_ready";
+    case DecodePathType::TTandCBurst:
+        return "ttc_service_router_ready";
+    case DecodePathType::NavigationSpreadAcquisition:
+        return "gnss_tracking_loop_refine_handoff";
+    default:
+        return "";
+    }
+}
+
+bool terminal_ready_for_path(const TargetReport& report, bool base_ready) {
+    if (base_ready) {
+        return true;
+    }
+
+    switch (report.frame_parse.path) {
+    case DecodePathType::AISGMSK:
+        return usable_field_value(report, "message_type") &&
+               (truthy_flag(merged_field_value(report, "position_tuple_ready")) ||
+                usable_field_value(report, "station_type") ||
+                usable_field_value(report, "message_body_preview_hex"));
+    case DecodePathType::CCSDSTransferFrame: {
+        const std::string packet_zone_status = lowercase(merged_field_value(report, "packet_zone_status"));
+        return contains_token_ci(packet_zone_status, "parsed") ||
+               contains_token_ci(packet_zone_status, "visible") ||
+               usable_field_value(report, "packet_apid");
+    }
+    case DecodePathType::DVBS2BasebandFrame: {
+        const bool crc_ok = truthy_flag(merged_field_value(report, "bbheader_crc_valid"));
+        const bool ts_ready =
+            truthy_flag(merged_field_value(report, "ts_first_packet_sync_valid")) ||
+            contains_token_ci(merged_field_value(report, "ts_sync_lock"), "locked");
+        const bool psi_ready = usable_field_value(report, "mpeg_table_name") ||
+                               usable_field_value(report, "pat_program_map_pid_0");
+        const bool generic_ready = contains_token_ci(merged_field_value(report, "user_packet_sync_status"), "visible");
+        return crc_ok && (ts_ready || psi_ready || generic_ready);
+    }
+    case DecodePathType::TTandCBurst:
+        return usable_field_value(report, "command_word") &&
+               usable_field_value(report, "service_type");
+    case DecodePathType::COSPASSARSATBurst:
+        return usable_field_value(report, "sync_marker_pattern") &&
+               usable_field_value(report, "burst_word0_hex");
+    case DecodePathType::NavigationSpreadAcquisition:
+        return truthy_flag(merged_field_value(report, "tracking_ready")) ||
+               truthy_flag(merged_field_value(report, "coarse_capture_ready")) ||
+               contains_token_ci(merged_field_value(report, "measurement_products_ready"), "ready");
+    default:
+        return base_ready;
+    }
+}
+
+std::string terminal_reason_for_path(const TargetReport& report, bool terminal_ready) {
+    if (!terminal_ready) {
+        return "deeper_decode_or_plugin_execution_pending";
+    }
+    switch (report.frame_parse.path) {
+    case DecodePathType::AISGMSK:
+        return "ais_message_body_semantics_ready";
+    case DecodePathType::CCSDSTransferFrame:
+        return "ccsds_space_packet_route_and_body_ready";
+    case DecodePathType::DVBS2BasebandFrame:
+        return "dvb_bbheader_and_payload_entry_ready";
+    case DecodePathType::TTandCBurst:
+        return "ttc_command_service_semantics_ready";
+    case DecodePathType::COSPASSARSATBurst:
+        return "cospas_burst_fragment_semantics_ready";
+    case DecodePathType::NavigationSpreadAcquisition:
+        return "gnss_observables_handoff_ready";
+    default:
+        return "decode_entry_ready";
+    }
+}
+
 void append_path_specific_fields(FinalDecodeResult& result, const TargetReport& report) {
     switch (report.frame_parse.path) {
     case DecodePathType::AISGMSK:
+        append_selected_field(result, report.frame_parse.fields, report, "repeat_indicator", 0.82);
         append_selected_field(result, report.frame_parse.fields, report, "message_type", 0.84);
         append_selected_field(result, report.frame_parse.fields, report, "message_profile", 0.82);
         append_selected_field(result, report.frame_parse.fields, report, "mmsi", 0.82);
+        append_selected_field(result, report.frame_parse.fields, report, "navigation_status_hint", 0.78);
+        append_selected_field(result, report.frame_parse.fields, report, "position_status", 0.78);
+        append_selected_field(result, report.frame_parse.fields, report, "longitude_deg", 0.76);
+        append_selected_field(result, report.frame_parse.fields, report, "latitude_deg", 0.76);
+        append_selected_field(result, report.frame_parse.fields, report, "speed_over_ground_knots", 0.74);
+        append_selected_field(result, report.frame_parse.fields, report, "course_over_ground_deg", 0.74);
+        append_selected_field(result, report.frame_parse.fields, report, "true_heading", 0.72);
+        append_selected_field(result, report.frame_parse.fields, report, "position_tuple_ready", 0.78);
+        append_selected_field(result, report.frame_parse.fields, report, "imo_number", 0.80);
+        append_selected_field(result, report.frame_parse.fields, report, "call_sign", 0.78);
         append_selected_field(result, report.frame_parse.fields, report, "vessel_name", 0.80);
+        append_selected_field(result, report.frame_parse.fields, report, "ship_type_hint", 0.76);
+        append_selected_field(result, report.frame_parse.fields, report, "draught_m", 0.74);
         append_selected_field(result, report.frame_parse.fields, report, "destination", 0.78);
+        append_selected_field(result, report.frame_parse.fields, report, "station_type", 0.74);
+        append_selected_field(result, report.frame_parse.fields, report, "message_body_preview_hex", 0.70);
         break;
     case DecodePathType::CCSDSTransferFrame:
         append_selected_field(result, report.frame_parse.fields, report, "space_packet_route_key", 0.82);
         append_selected_field(result, report.frame_parse.fields, report, "transfer_frame_profile", 0.80);
+        append_selected_field(result, report.frame_parse.fields, report, "spacecraft_id", 0.80);
+        append_selected_field(result, report.frame_parse.fields, report, "virtual_channel_id", 0.80);
+        append_selected_field(result, report.frame_parse.fields, report, "first_header_pointer_state", 0.78);
+        append_selected_field(result, report.frame_parse.fields, report, "payload_framing_hint", 0.76);
+        append_selected_field(result, report.frame_parse.fields, report, "packet_zone_status", 0.78);
+        append_selected_field(result, report.frame_parse.fields, report, "packet_header_status", 0.78);
         append_selected_field(result, report.frame_parse.fields, report, "packet_apid", 0.80);
+        append_selected_field(result, report.frame_parse.fields, report, "packet_apid_type", 0.78);
+        append_selected_field(result, report.frame_parse.fields, report, "packet_sequence_state", 0.76);
         append_selected_field(result, report.frame_parse.fields, report, "packet_sequence_count", 0.78);
+        append_selected_field(result, report.frame_parse.fields, report, "packet_truncation_status", 0.76);
+        append_selected_field(result, report.frame_parse.fields, report, "packet_header_preview_hex", 0.74);
         append_selected_field(result, report.frame_parse.fields, report, "packet_body_preview_hex", 0.74);
+        append_selected_field(result, report.frame_parse.fields, report, "ocf_trailer_preview_hex", 0.70);
         break;
     case DecodePathType::DVBS2BasebandFrame:
+        append_selected_field(result, report.frame_parse.fields, report, "bbheader_crc_valid", 0.84);
         append_selected_field(result, report.frame_parse.fields, report, "matype1_stream_format", 0.84);
+        append_selected_field(result, report.frame_parse.fields, report, "upl_bits", 0.82);
+        append_selected_field(result, report.frame_parse.fields, report, "dfl_bits", 0.82);
+        append_selected_field(result, report.frame_parse.fields, report, "payload_fragment_status", 0.80);
+        append_selected_field(result, report.frame_parse.fields, report, "payload_next_stage", 0.78);
+        append_selected_field(result, report.frame_parse.fields, report, "ts_sync_lock", 0.78);
+        append_selected_field(result, report.frame_parse.fields, report, "ts_first_packet_sync_valid", 0.78);
         append_selected_field(result, report.frame_parse.fields, report, "mpeg_table_name", 0.80);
+        append_selected_field(result, report.frame_parse.fields, report, "pat_transport_stream_id", 0.76);
+        append_selected_field(result, report.frame_parse.fields, report, "pat_program_number_0", 0.74);
         append_selected_field(result, report.frame_parse.fields, report, "pat_program_map_pid_0", 0.76);
         append_selected_field(result, report.frame_parse.fields, report, "ts_first_packet_pid", 0.78);
+        append_selected_field(result, report.frame_parse.fields, report, "user_packet_sync_status", 0.74);
+        append_selected_field(result, report.frame_parse.fields, report, "gse_candidate_state", 0.72);
         append_selected_field(result, report.frame_parse.fields, report, "payload_preview_hex", 0.74);
         break;
     case DecodePathType::TTandCBurst:
         append_selected_field(result, report.frame_parse.fields, report, "service_route_key", 0.82);
         append_selected_field(result, report.frame_parse.fields, report, "command_word", 0.80);
+        append_selected_field(result, report.frame_parse.fields, report, "command_group", 0.78);
+        append_selected_field(result, report.frame_parse.fields, report, "command_id", 0.78);
+        append_selected_field(result, report.frame_parse.fields, report, "sequence_counter", 0.76);
         append_selected_field(result, report.frame_parse.fields, report, "service_type", 0.78);
+        append_selected_field(result, report.frame_parse.fields, report, "service_class", 0.76);
+        append_selected_field(result, report.frame_parse.fields, report, "service_subtype", 0.76);
+        append_selected_field(result, report.frame_parse.fields, report, "extension_word", 0.74);
         append_selected_field(result, report.frame_parse.fields, report, "payload_fragment_preview_hex", 0.74);
         break;
     case DecodePathType::COSPASSARSATBurst:
         append_selected_field(result, report.frame_parse.fields, report, "sync_marker_pattern", 0.82);
+        append_selected_field(result, report.frame_parse.fields, report, "burst_payload_bits_available", 0.80);
         append_selected_field(result, report.frame_parse.fields, report, "burst_word0_hex", 0.78);
         append_selected_field(result, report.frame_parse.fields, report, "burst_word1_hex", 0.76);
+        append_selected_field(result, report.frame_parse.fields, report, "burst_tail_fragment_hex", 0.74);
         append_selected_field(result, report.frame_parse.fields, report, "burst_fragment_hex", 0.74);
         break;
     case DecodePathType::NavigationSpreadAcquisition:
+        append_selected_field(result, report.frame_parse.fields, report, "navigation_band", 0.82);
         append_selected_field(result, report.frame_parse.fields, report, "constellation_hint", 0.82);
+        append_selected_field(result, report.frame_parse.fields, report, "prn_family_hint", 0.80);
+        append_selected_field(result, report.frame_parse.fields, report, "message_family_hint", 0.78);
+        append_selected_field(result, report.frame_parse.fields, report, "search_profile", 0.78);
+        append_selected_field(result, report.frame_parse.fields, report, "prn_search_set", 0.76);
+        append_selected_field(result, report.frame_parse.fields, report, "prn_candidate_count", 0.74);
         append_selected_field(result, report.frame_parse.fields, report, "top_prn_candidate", 0.80);
+        append_selected_field(result, report.frame_parse.fields, report, "secondary_prn_candidate", 0.76);
+        append_selected_field(result, report.frame_parse.fields, report, "doppler_search_window_hz", 0.76);
+        append_selected_field(result, report.frame_parse.fields, report, "doppler_bin_step_hz", 0.74);
+        append_selected_field(result, report.frame_parse.fields, report, "estimated_doppler_bins", 0.74);
         append_selected_field(result, report.frame_parse.fields, report, "carrier_doppler_estimate_hz", 0.78);
+        append_selected_field(result, report.frame_parse.fields, report, "code_phase_span_chips", 0.76);
+        append_selected_field(result, report.frame_parse.fields, report, "code_phase_step_chips", 0.74);
+        append_selected_field(result, report.frame_parse.fields, report, "estimated_code_phase_bins", 0.74);
         append_selected_field(result, report.frame_parse.fields, report, "code_phase_estimate_chips", 0.78);
+        append_selected_field(result, report.frame_parse.fields, report, "code_phase_residual_chips", 0.74);
+        append_selected_field(result, report.frame_parse.fields, report, "coarse_capture_ready", 0.76);
+        append_selected_field(result, report.frame_parse.fields, report, "tracking_ready", 0.78);
+        append_selected_field(result, report.frame_parse.fields, report, "nav_message_readiness", 0.76);
         append_selected_field(result, report.frame_parse.fields, report, "measurement_products_ready", 0.76);
+        append_selected_field(result, report.frame_parse.fields, report, "navigation_solution_stage", 0.76);
+        append_selected_field(result, report.frame_parse.fields, report, "acquisition_grade", 0.72);
+        append_selected_field(result, report.frame_parse.fields, report, "navigation_observables_contract", 0.74);
+        append_selected_field(result, report.frame_parse.fields, report, "navigation_bit_window_hex", 0.70);
         break;
     case DecodePathType::OFDMBroadbandGrid:
         append_selected_field(result, report.frame_parse.fields, report, "provider_hint", 0.82);
@@ -290,24 +501,35 @@ FinalDecodeResult FinalDecoder::decode(const TargetReport& report) const {
         report.sorted.bucket == SortBucketType::DeepDecoded;
 
     if (report.frame_parse.success) {
+        const bool semantic_terminal = terminal_ready_for_path(report, ready);
+        const std::string terminal_reason = terminal_reason_for_path(report, semantic_terminal);
+        const std::string fallback_contract = default_contract_for_path(report.frame_parse.path);
+
         result.success = true;
-        result.terminal = ready;
+        result.terminal = semantic_terminal;
         result.plugin_backed = !plugin_key.empty();
         result.stage = !deep_stage.empty() ? deep_stage : (report.sorted.parse_stage.empty() ? "FrameParsed" : report.sorted.parse_stage);
         result.result_type = result_type_for_path(report.frame_parse.path);
         result.primary_label = report.sorted.primary_label.empty() ? result.result_type : report.sorted.primary_label;
-        result.contract = !deep_contract.empty() ? deep_contract : plugin_contract;
+        result.contract = !deep_contract.empty() ? deep_contract
+                                                 : (!plugin_contract.empty() ? plugin_contract : fallback_contract);
         result.route_key = route_key_for_path(report);
         result.confidence = clamp01(0.60 * report.sorted.confidence + 0.40 * average_field_confidence(report.frame_parse.fields));
         append_common_fields(result, report);
         append_path_specific_fields(result, report);
+        result.fields.push_back(make_field("final_terminal_reason", terminal_reason, result.terminal ? 0.82 : 0.66));
+        result.fields.push_back(make_field(
+            "final_standard_family",
+            report.sorted.public_standard ? "public_standard" : (result.plugin_backed ? "plugin_backed" : "other"),
+            report.sorted.public_standard ? 0.82 : 0.72));
 
         std::ostringstream note;
         note << "Assembled final decode result from "
              << (report.sorted.public_standard ? "public-standard" : "plugin-backed")
              << " path " << result.result_type
              << ", stage=" << result.stage
-             << ", route_key=" << result.route_key;
+             << ", route_key=" << result.route_key
+             << ", terminal_reason=" << terminal_reason;
         if (!result.contract.empty()) {
             note << ", contract=" << result.contract;
         }

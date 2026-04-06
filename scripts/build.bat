@@ -29,6 +29,7 @@ cl /nologo /std:c++17 /EHsc /W4 /I "%REPO_ROOT%\include" /Fo"%REPO_ROOT%\build\\
     "%REPO_ROOT%\src\core\frame_synchronizer.cpp" ^
     "%REPO_ROOT%\src\core\frame_parser.cpp" ^
     "%REPO_ROOT%\src\core\final_decoder.cpp" ^
+    "%REPO_ROOT%\src\core\plugin_runtime.cpp" ^
     "%REPO_ROOT%\src\core\scan_tracker.cpp" ^
     "%REPO_ROOT%\src\core\constellation_feature_extractor.cpp" ^
     "%REPO_ROOT%\src\core\modulation_classifier.cpp" ^
@@ -54,6 +55,7 @@ cl /nologo /std:c++17 /EHsc /W4 /I "%REPO_ROOT%\include" /Fo"%REPO_ROOT%\build\\
     "%REPO_ROOT%\src\core\frame_synchronizer.cpp" ^
     "%REPO_ROOT%\src\core\frame_parser.cpp" ^
     "%REPO_ROOT%\src\core\final_decoder.cpp" ^
+    "%REPO_ROOT%\src\core\plugin_runtime.cpp" ^
     "%REPO_ROOT%\src\core\scan_tracker.cpp" ^
     "%REPO_ROOT%\src\core\constellation_feature_extractor.cpp" ^
     "%REPO_ROOT%\src\core\modulation_classifier.cpp" ^
